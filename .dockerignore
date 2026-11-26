@@ -1,0 +1,10 @@
+node_modules
+dist
+data
+.git
+.env
+test-results
+playwright-report
+ui-reference.png
+output
+.playwright-cli

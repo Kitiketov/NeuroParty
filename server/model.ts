@@ -1,0 +1,62 @@
+import type { ModifierId, Phase, Settings } from "../shared/types.js";
+export type Player = {
+  id: string;
+  nickname: string;
+  avatarId: number;
+  tokenHash: string;
+  disconnectedAt: number;
+  left?: boolean;
+};
+export type Turn = {
+  id: string;
+  chain: number;
+  round: number;
+  roundId: string;
+  playerId: string;
+  inputImageId?: string;
+  outputImageId?: string;
+  modifierId?: ModifierId;
+  originalPrompt?: string;
+  effectivePrompt?: string;
+  modifierOutcome: "none" | "pending" | "applied" | "not_applied";
+  status:
+    "waiting" | "pending" | "success" | "fallback" | "skipped" | "rejected";
+  stage: "text" | "image" | "done";
+  running?: boolean;
+  attempts: number;
+  nextAttemptAt?: number;
+  stageDeadlineAt?: number;
+  submittedAt?: number;
+  auto: boolean;
+  reason?: string;
+  metadata?: Record<string, string>;
+};
+export type Match = {
+  id: string;
+  order: string[];
+  settings: Settings;
+  round: number;
+  roundId: string;
+  deadlineAt: number;
+  generationDeadlineAt?: number;
+  turns: Turn[];
+  revealChain: number;
+  revealStep: number;
+  sharedPrevious?: ModifierId;
+  startedAt: number;
+};
+export type Room = {
+  id: string;
+  code: string;
+  name: string;
+  hostId: string;
+  phase: Phase;
+  settings: Settings;
+  players: Player[];
+  match?: Match;
+  version: number;
+  createdAt: number;
+  lastActivityAt: number;
+  commands: string[];
+};
+export const terminal = (t: Turn) => !["waiting", "pending"].includes(t.status);

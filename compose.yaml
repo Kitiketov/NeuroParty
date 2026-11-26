@@ -1,0 +1,17 @@
+services:
+  app:
+    build: .
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      PORT: 3000
+      NODE_ENV: production
+    volumes:
+      - game-data:/data
+    restart: unless-stopped
+    stop_grace_period: 15s
+    init: true
+volumes:
+  game-data:
