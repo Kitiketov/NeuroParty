@@ -4,6 +4,7 @@ import { io } from "socket.io-client";
 import type { State, RevealTurn } from "../../shared/types.js";
 import { avatars, defaultSettings } from "../../shared/types.js";
 import { RoomOptionsPanel } from "./room-options.js";
+import { RoomIcon } from "./room-icon.js";
 import "@fontsource/nunito/cyrillic-600.css";
 import "@fontsource/nunito/cyrillic-800.css";
 import "@fontsource/nunito/cyrillic-900.css";
@@ -57,6 +58,15 @@ async function copyText(value: string) {
       previousFocus?.focus();
     }
   }
+}
+function CloudBank({ className }: { className: string }) {
+  return (
+    <div className={`cloud-bank ${className}`} aria-hidden="true">
+      <i className="cloud cloud-back" />
+      <i className="cloud cloud-front" />
+      <i className="cloud cloud-side" />
+    </div>
+  );
 }
 function Robot({ large = false }: { large?: boolean }) {
   return (
@@ -532,6 +542,8 @@ function App() {
         <span>·</span>
         <span>✧</span>
         <span>✦</span>
+        <CloudBank className="sky-clouds sky-clouds-left" />
+        <CloudBank className="sky-clouds sky-clouds-right" />
       </div>
       <div className="app">
         <header className="header">
@@ -619,13 +631,13 @@ function App() {
                   className={mode === "create" ? "active" : ""}
                   onClick={() => setMode("create")}
                 >
-                  Создать комнату
+                  <RoomIcon name="gamepad" /> Создать комнату
                 </button>
                 <button
                   className={mode === "join" ? "active" : ""}
                   onClick={() => setMode("join")}
                 >
-                  Присоединиться
+                  <RoomIcon name="link" /> Присоединиться
                 </button>
               </div>
               <h2>{mode === "create" ? "Новая комната" : "Тебя уже ждут!"}</h2>
@@ -705,6 +717,7 @@ function App() {
                   </label>
                 )}
                 <button className="primary" disabled={busy || !nickname.trim()}>
+                  <RoomIcon name={mode === "create" ? "gamepad" : "link"} />
                   {busy
                     ? "Подключаемся…"
                     : mode === "create"
@@ -719,17 +732,23 @@ function App() {
             </section>
             <section className="how">
               <div>
-                <span>01</span>
+                <span>
+                  <RoomIcon name="sparkles" />
+                </span>
                 <h3>Придумай</h3>
                 <p>Любую сцену. Нейронка превратит её в картинку.</p>
               </div>
               <div>
-                <span>02</span>
+                <span>
+                  <RoomIcon name="link" />
+                </span>
                 <h3>Передай дальше</h3>
                 <p>Друг опишет картинку, а нейрохаос изменит детали.</p>
               </div>
               <div>
-                <span>03</span>
+                <span>
+                  <RoomIcon name="people" />
+                </span>
                 <h3>Раскройте историю</h3>
                 <p>Посмотрите вместе, куда завела исходная идея.</p>
               </div>
@@ -764,21 +783,26 @@ function App() {
                     }
                   >
                     {state.code}
-                    <span>{copied === "code" ? "✓" : "⧉"}</span>
+                    <span className="room-code-icon" aria-hidden="true">
+                      {copied === "code" ? "✓" : "⧉"}
+                    </span>
                   </button>
                   {state.phase === "LOBBY" && (
                     <button
                       className="secondary lobby-invite"
                       onClick={() => void share("link")}
                     >
+                      <RoomIcon name="link" />
                       {copied === "link"
                         ? "Приглашение скопировано ✓"
-                        : "Скопировать приглашение ⧉"}
+                        : "Скопировать приглашение"}
                     </button>
                   )}
                 </div>
                 <div className="player-title">
-                  <h3>Игроки</h3>
+                  <h3>
+                    <RoomIcon name="people" /> Игроки
+                  </h3>
                   <span>{state.players.length} / 8</span>
                 </div>
                 <ul>
@@ -843,11 +867,27 @@ function App() {
                       : "Каждый получит каждую цепочку ровно один раз."}
                   </div>
                 )}
+                {state.phase === "LOBBY" && (
+                  <figure className="lobby-mascot">
+                    <figcaption>
+                      {host
+                        ? "Настрой игру под свою компанию!"
+                        : "Собираемся играть!"}
+                    </figcaption>
+                    <Robot large />
+                    <span className="mascot-spark" aria-hidden="true">
+                      ✦
+                    </span>
+                    <CloudBank className="mascot-clouds" />
+                  </figure>
+                )}
               </aside>
               {state.phase === "LOBBY" ? (
                 <section className="lobby-main panel">
                   <div className="section-top">
-                    <h1>Настройки игры</h1>
+                    <h1>
+                      <RoomIcon name="gamepad" /> Настройки игры
+                    </h1>
                     <span className="tag">Лобби</span>
                   </div>
                   <RoomOptionsPanel
@@ -880,7 +920,8 @@ function App() {
                         }
                         onClick={() => void act("start")}
                       >
-                        Начать игру <span>→</span>
+                        <RoomIcon name="play" /> Начать игру{" "}
+                        <span aria-hidden="true">→</span>
                       </button>
                     ) : (
                       <p className="muted">Ждём, когда ведущий начнёт игру…</p>
