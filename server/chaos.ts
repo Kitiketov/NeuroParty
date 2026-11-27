@@ -1,4 +1,4 @@
-import type { Modifier, ModifierId } from "../shared/types.js";
+import type { Modifier, ModifierId, Settings } from "../shared/types.js";
 export const schedules: Record<number, number[]> = {
   3: [0, 60, 100],
   4: [0, 35, 70, 100],
@@ -60,7 +60,24 @@ const labels: Record<number, string> = {
   80: "Практически нейродеградация",
   100: "Алё-люну!",
 };
-export const chaosLabel = (n: number) => labels[n];
+const levels = Object.keys(chances).map(Number);
+export function roundChaos(settings: Settings, players: number, round: number) {
+  return settings.gameMode === "classic"
+    ? 0
+    : Math.round(
+        (schedules[players][round - 1] * (settings.chaosMax ?? 100)) / 100,
+      );
+}
+export const chaosLabel = (n: number) =>
+  labels[levels.findLast((level) => level <= n)!];
+function modifierChance(n: number) {
+  const low = levels.findLast((level) => level <= n)!;
+  const high = levels.find((level) => level > n);
+  if (high === undefined || low === n) return chances[low];
+  return (
+    chances[low] + ((chances[high] - chances[low]) * (n - low)) / (high - low)
+  );
+}
 export const intensity = (n: number) =>
   n < 50 ? "light" : n < 70 ? "medium" : n < 100 ? "strong" : "extreme";
 export function chooseModifier(
@@ -68,7 +85,7 @@ export function chooseModifier(
   previous?: ModifierId,
   rng = Math.random,
 ): ModifierId | undefined {
-  if (!level || rng() >= chances[level]) return;
+  if (!level || rng() >= modifierChance(level)) return;
   const weights =
     level < 50
       ? [45, 35, 20, 0, 0]

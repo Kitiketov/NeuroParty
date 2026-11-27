@@ -10,7 +10,9 @@ import { Engine, GameError, hash } from "./engine.js";
 import { Store } from "./store.js";
 import { JobQueue } from "./queue.js";
 import { providers } from "./ai.js";
+import { encodeChainGif } from "./chain-gif.js";
 import type { Config } from "./config.js";
+import { timers } from "../shared/types.js";
 const identity = z.object({
   nickname: z.string().trim().min(1).max(24),
   avatarId: z.number().int().min(0).max(7).default(0),
@@ -34,6 +36,8 @@ const command = z
     prompt: z.string().max(600).optional(),
     writeSeconds: z.number().optional(),
     modifierMode: z.string().optional(),
+    gameMode: z.enum(["chaos", "classic"]).optional(),
+    chaosMax: z.number().int().min(25).max(100).multipleOf(5).optional(),
   })
   .strict();
 export async function createApp(config: Config) {
@@ -74,14 +78,12 @@ export async function createApp(config: Config) {
       return reply.code(400).send({ error: "Проверьте введённые данные" });
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status < 500)
-      return reply
-        .code(status)
-        .send({
-          error:
-            status === 429
-              ? "Слишком много запросов. Подождите немного."
-              : "Не удалось обработать запрос",
-        });
+      return reply.code(status).send({
+        error:
+          status === 429
+            ? "Слишком много запросов. Подождите немного."
+            : "Не удалось обработать запрос",
+      });
     console.error(
       JSON.stringify({ event: "server_error", name: (err as Error).name }),
     );
@@ -118,11 +120,22 @@ export async function createApp(config: Config) {
         .extend({
           name: z.string().trim().max(60).default(""),
           invite: z.string().max(256).default(""),
+          settings: z
+            .object({
+              writeSeconds: z.union(
+                timers.map((seconds) => z.literal(seconds)),
+              ),
+              modifierMode: z.enum(["individual", "shared"]),
+              gameMode: z.enum(["chaos", "classic"]),
+              chaosMax: z.number().int().min(25).max(100).multipleOf(5),
+            })
+            .strict()
+            .optional(),
         })
         .parse(req.body);
       if (config.createSecret && hash(b.invite) !== hash(config.createSecret))
         throw new GameError("Неверный секрет создания комнаты", 403);
-      const result = engine.create(b.nickname, b.avatarId, b.name);
+      const result = engine.create(b.nickname, b.avatarId, b.name, b.settings);
       setSession(reply, result.room.code, result.token);
       return engine.view(result.room, result.player);
     },
@@ -160,6 +173,40 @@ export async function createApp(config: Config) {
         return { left: true };
       }
       return engine.view(r, p);
+    },
+  );
+  app.get(
+    "/api/rooms/:code/matches/:matchId/chains/:chain/gif",
+    { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const { r, p } = auth(req);
+      const { matchId, chain: index } = z
+        .object({
+          matchId: z.string().uuid(),
+          chain: z.coerce.number().int().min(0).max(7),
+        })
+        .parse(req.params);
+      const view = engine.view(r, p);
+      const chain = view.reveal?.chains.find((item) => item.index === index);
+      if (
+        view.matchId !== matchId ||
+        !chain ||
+        chain.turns.length !== view.roundCount
+      )
+        throw new GameError("Цепочка ещё не раскрыта целиком", 404);
+      const paths = chain.turns.flatMap(({ imageId }) =>
+        imageId ? [join(config.dataDir, "images", `${imageId}.png`)] : [],
+      );
+      if (paths.length === 0)
+        throw new GameError("В цепочке нет картинок", 404);
+      const gif = await encodeChainGif(paths);
+      return reply
+        .type("image/gif")
+        .header(
+          "Content-Disposition",
+          `attachment; filename="neurogartik-${r.code}-chain-${index + 1}.gif"`,
+        )
+        .send(gif);
     },
   );
   app.get("/api/images/:id", async (req, reply) => {

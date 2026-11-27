@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { AIError, type TextRewriter, type ImageGenerator } from "./ai.js";
-import { intensity, schedules } from "./chaos.js";
+import { intensity, roundChaos } from "./chaos.js";
 import { Engine } from "./engine.js";
 import { type Room, type Turn } from "./model.js";
 function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -105,7 +105,7 @@ export class JobQueue {
               prompt: t.originalPrompt!,
               modifierId: t.modifierId!,
               intensity: intensity(
-                schedules[r.match!.order.length][t.round - 1],
+                roundChaos(r.match!.settings, r.match!.order.length, t.round),
               ),
             },
             signal,

@@ -51,6 +51,7 @@ export type Room = {
   name: string;
   hostId: string;
   phase: Phase;
+  closedReason?: "aborted" | "room_empty";
   settings: Settings;
   players: Player[];
   match?: Match;

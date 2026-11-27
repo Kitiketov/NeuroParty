@@ -2,7 +2,8 @@ import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
 import type { State, RevealTurn } from "../../shared/types.js";
-import { avatars, timers } from "../../shared/types.js";
+import { avatars, defaultSettings } from "../../shared/types.js";
+import { RoomOptionsPanel } from "./room-options.js";
 import "@fontsource/nunito/cyrillic-600.css";
 import "@fontsource/nunito/cyrillic-800.css";
 import "@fontsource/nunito/cyrillic-900.css";
@@ -23,15 +24,39 @@ function commandId() {
 function countLabel(n: number, one: string, few: string, many: string) {
   return n === 1 ? one : n >= 2 && n <= 4 ? few : many;
 }
-async function api(path: string, body?: unknown) {
+async function api(path: string, body?: unknown, timeout = 8000) {
   const res = await fetch(`/api${path}`, {
     method: body ? "POST" : "GET",
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(timeout),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Не удалось связаться с сервером");
   return data;
+}
+async function copyText(value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    const field = document.createElement("textarea");
+    const previousFocus = document.activeElement as HTMLElement | null;
+    field.value = value;
+    field.style.cssText = "position:fixed;inset:0 auto auto 0;opacity:0";
+    field.readOnly = true;
+    document.body.append(field);
+    field.select();
+    field.setSelectionRange(0, value.length);
+    try {
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      field.remove();
+      previousFocus?.focus();
+    }
+  }
 }
 function Robot({ large = false }: { large?: boolean }) {
   return (
@@ -92,6 +117,7 @@ function ModifierCard({
   state: State;
   inline?: boolean;
 }) {
+  if (state.settings.gameMode === "classic") return null;
   return (
     <aside
       className={`modifier-panel panel ${inline ? "inline-modifier" : "desktop-modifier"}`}
@@ -234,7 +260,13 @@ function App() {
     [busy, setBusy] = useState(false),
     [help, setHelp] = useState(false),
     [leaveDialog, setLeaveDialog] = useState(false),
-    [copied, setCopied] = useState(false),
+    [copied, setCopied] = useState<"code" | "link">(),
+    [pendingRound, setPendingRound] = useState<string>(),
+    [chainSelection, setChainSelection] = useState<{
+      matchId: string;
+      cursor: number;
+      index: number;
+    }>(),
     [mode, setMode] = useState<"create" | "join">(
       new URLSearchParams(location.search).has("room") ? "join" : "create",
     );
@@ -248,10 +280,15 @@ function App() {
     [avatar, setAvatar] = useState(0),
     [invite, setInvite] = useState(""),
     [config, setConfig] = useState({ demo: false, requiresInvite: false }),
-    [draft, setDraft] = useState(""),
+    [draftInput, setDraftInput] = useState({ key: "", value: "" }),
     [now, setNow] = useState(Date.now()),
     [clockOffset, setClockOffset] = useState(0);
   const latest = useRef<State | undefined>(undefined);
+  const submissions = useRef(new Set<string>());
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
   useEffect(() => {
     if (!help && !leaveDialog) return;
     const prior = document.activeElement as HTMLElement | null;
@@ -338,12 +375,16 @@ function App() {
     state?.matchId && state?.roundId
       ? `ng_draft_${state.matchId}_${state.roundId}`
       : "";
-  useEffect(() => {
-    if (draftKey) setDraft(sessionStorage.getItem(draftKey) || "");
-  }, [draftKey]);
+  const draft =
+    draftInput.key === draftKey
+      ? draftInput.value
+      : draftKey
+        ? sessionStorage.getItem(draftKey) || ""
+        : "";
+  const submitting = !!state?.roundId && pendingRound === state.roundId;
   const enter = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || !nickname.trim()) return;
     setBusy(true);
     setError("");
     try {
@@ -373,6 +414,8 @@ function App() {
     latest.current = undefined;
     history.replaceState(null, "", "/");
     setLeaveDialog(false);
+    clearTimeout(copyTimer.current);
+    setCopied(undefined);
   };
   const act = async (type: string, body: Record<string, unknown> = {}) => {
     if (!state || busy) return;
@@ -396,16 +439,71 @@ function App() {
       setBusy(false);
     }
   };
-  const share = async () => {
+  const submitPrompt = async () => {
+    const current = latest.current;
+    const roundId = state?.roundId;
+    if (
+      !roundId ||
+      current?.roundId !== roundId ||
+      current.phase !== "WRITING" ||
+      current.ownTask?.submitted ||
+      !seconds ||
+      !draft.trim() ||
+      submissions.current.has(roundId)
+    )
+      return;
+    submissions.current.add(roundId);
+    setPendingRound(roundId);
+    setError("");
+    const roomPath = `/rooms/${current.code}`;
+    const stillWaiting = () =>
+      latest.current?.roundId === roundId &&
+      latest.current.phase === "WRITING" &&
+      !latest.current.ownTask?.submitted;
     try {
-      await navigator.clipboard.writeText(
-        `${location.origin}/?room=${state!.code}`,
-      );
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError(
-        `Код комнаты: ${state!.code}. Ссылку можно скопировать из адресной строки.`,
+      const next: State = await api(`${roomPath}/commands`, {
+        type: "submit",
+        commandId: commandId(),
+        matchId: current.matchId,
+        roundId,
+        prompt: draft,
+      });
+      if (latest.current?.code === current.code) accept(next);
+    } catch (e) {
+      if (stillWaiting()) {
+        const next: State | undefined = await api(
+          `${roomPath}/state`,
+          undefined,
+          2500,
+        ).catch(() => undefined);
+        if (next && latest.current?.code === current.code) accept(next);
+      }
+      if (stillWaiting()) {
+        setError(
+          e instanceof DOMException && e.name === "TimeoutError"
+            ? "Сервер не ответил вовремя. Черновик сохранён, можно отправить снова."
+            : `${(e as Error).message} Черновик сохранён.`,
+        );
+      }
+    } finally {
+      submissions.current.delete(roundId);
+      setPendingRound((pending) => (pending === roundId ? undefined : pending));
+    }
+  };
+  const share = async (kind: "code" | "link") => {
+    if (!state) return;
+    const value =
+      kind === "code" ? state.code : `${location.origin}/?room=${state.code}`;
+    if (await copyText(value)) {
+      clearTimeout(copyTimer.current);
+      setCopied(kind);
+      copyTimer.current = setTimeout(() => setCopied(undefined), 2000);
+    } else {
+      window.prompt(
+        kind === "code"
+          ? "Скопируйте код комнаты"
+          : "Скопируйте ссылку-приглашение",
+        value,
       );
     }
   };
@@ -415,6 +513,16 @@ function App() {
       0,
       Math.ceil(((state?.deadlineAt || 0) - now - clockOffset) / 1000),
     );
+  const reveal = state?.reveal;
+  const chain = reveal?.chains.find(
+    ({ index }) =>
+      index ===
+      (chainSelection?.matchId === state?.matchId &&
+      chainSelection?.cursor === reveal.chain
+        ? chainSelection?.index
+        : reveal.chain),
+  );
+  const chainComplete = !!chain && chain.turns.length === state?.roundCount;
   return (
     <>
       <div className="sky" aria-hidden="true">
@@ -492,18 +600,13 @@ function App() {
                 <br />
                 Один круг друзей — десятки неожиданных превращений.
               </p>
-              <div className="hero-art">
-                <span className="orbit one">🪐</span>
-                <span className="orbit two">✦</span>
-                <Robot large />
-                <span className="bubble">
-                  Я всё понял.
-                  <br />
-                  <b>Но по-своему.</b>
-                </span>
-                <span className="orbit three">✧</span>
-                <div className="art-shadow" />
-              </div>
+              <img
+                className="hero-art"
+                src="/images/space-cat.webp"
+                width={1200}
+                height={600}
+                alt="Кот-космонавт машет лапой. Рядом Земля и лунная поверхность."
+              />
               <div className="facts">
                 <span>👥 3–8 друзей</span>
                 <span>✧ Без регистрации</span>
@@ -525,12 +628,10 @@ function App() {
                   Присоединиться
                 </button>
               </div>
-              <h2>
-                {mode === "create" ? "Собираем своих?" : "Тебя уже ждут!"}
-              </h2>
+              <h2>{mode === "create" ? "Новая комната" : "Тебя уже ждут!"}</h2>
               <p className="muted">
                 {mode === "create"
-                  ? "Начни с имени. Хаос устроим потом."
+                  ? "Введи ник и выбери аватар."
                   : "Введи код от друга и выбирай персонажа."}
               </p>
               <form onSubmit={enter}>
@@ -607,7 +708,7 @@ function App() {
                   {busy
                     ? "Подключаемся…"
                     : mode === "create"
-                      ? "Открыть комнату ✦"
+                      ? "Создать комнату →"
                       : "Войти в игру →"}
                 </button>
               </form>
@@ -654,12 +755,27 @@ function App() {
                   <h2>{state.name}</h2>
                   <button
                     className="room-code"
-                    onClick={share}
-                    title="Скопировать приглашение"
+                    onClick={() => void share("code")}
+                    title="Скопировать код комнаты"
+                    aria-label={
+                      copied === "code"
+                        ? "Код скопирован"
+                        : `Скопировать код комнаты ${state.code}`
+                    }
                   >
                     {state.code}
-                    <span>{copied ? "✓" : "⧉"}</span>
+                    <span>{copied === "code" ? "✓" : "⧉"}</span>
                   </button>
+                  {state.phase === "LOBBY" && (
+                    <button
+                      className="secondary lobby-invite"
+                      onClick={() => void share("link")}
+                    >
+                      {copied === "link"
+                        ? "Приглашение скопировано ✓"
+                        : "Скопировать приглашение ⧉"}
+                    </button>
+                  )}
                 </div>
                 <div className="player-title">
                   <h3>Игроки</h3>
@@ -731,87 +847,14 @@ function App() {
               {state.phase === "LOBBY" ? (
                 <section className="lobby-main panel">
                   <div className="section-top">
-                    <span className="eyebrow">
-                      ВСЕ БОЛЬШИЕ СТРАННОСТИ НАЧИНАЮТСЯ ЗДЕСЬ
-                    </span>
+                    <h1>Настройки игры</h1>
                     <span className="tag">Лобби</span>
                   </div>
-                  <div className="lobby-welcome">
-                    <Robot large />
-                    <div>
-                      <h1>
-                        Почти готовы
-                        <br />
-                        <span>творить хаос.</span>
-                      </h1>
-                      <p>Отправь друзьям ссылку и дождись своей компании.</p>
-                      <button className="secondary" onClick={share}>
-                        {copied
-                          ? "Приглашение скопировано ✓"
-                          : "Скопировать приглашение ⧉"}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="settings">
-                    <div>
-                      <h3>Время на промпт</h3>
-                      <p className="muted">Одинаковое во всех раундах</p>
-                      <div className="timer-options">
-                        {timers.map((n) => (
-                          <button
-                            disabled={!host || busy || !connected}
-                            aria-pressed={state.settings.writeSeconds === n}
-                            className={
-                              state.settings.writeSeconds === n
-                                ? "selected"
-                                : ""
-                            }
-                            key={n}
-                            onClick={() =>
-                              void act("settings", {
-                                ...state.settings,
-                                writeSeconds: n,
-                              })
-                            }
-                          >
-                            {n}
-                            <small> сек</small>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <h3>Модификаторы</h3>
-                      <p className="muted">
-                        Один эффект за ход, всё больше хаоса
-                      </p>
-                      <div className="mode-options">
-                        {(["individual", "shared"] as const).map((mode) => (
-                          <button
-                            key={mode}
-                            disabled={!host || busy || !connected}
-                            aria-pressed={state.settings.modifierMode === mode}
-                            className={
-                              state.settings.modifierMode === mode
-                                ? "selected"
-                                : ""
-                            }
-                            onClick={() =>
-                              void act("settings", {
-                                ...state.settings,
-                                modifierMode: mode,
-                              })
-                            }
-                          >
-                            <span>{mode === "individual" ? "🪄" : "🌌"}</span>
-                            {mode === "individual"
-                              ? "У каждого свой"
-                              : "Один на всех"}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
+                  <RoomOptionsPanel
+                    value={{ ...defaultSettings, ...state.settings }}
+                    disabled={!host || !connected}
+                    onChange={(settings) => void act("settings", settings)}
+                  />
                   <div className="lobby-bottom">
                     <span>
                       <b>{state.players.length}</b>{" "}
@@ -850,14 +893,16 @@ function App() {
                 </section>
               ) : playing ? (
                 <>
-                  <section className="play-main panel">
+                  <section
+                    className={`play-main panel ${state.settings.gameMode === "classic" ? "classic-round" : ""}`}
+                  >
                     <div className="round-bar">
                       <span className="round-pill">
                         Раунд {state.roundNumber}{" "}
                         <span>из {state.roundCount}</span>
                       </span>
                       <span
-                        className={`clock ${seconds <= 15 && state.phase === "WRITING" ? "urgent" : ""}`}
+                        className={`clock ${seconds > 0 && seconds <= 10 && state.phase === "WRITING" ? "urgent" : ""}`}
                         aria-label="Осталось времени"
                       >
                         ◷{" "}
@@ -871,21 +916,23 @@ function App() {
                               )}:${(seconds % 60).toString().padStart(2, "0")}`}
                       </span>
                     </div>
-                    <div className="chaos-banner">
-                      <span className="brain">
-                        {state.chaos!.level === 0 ? "🧠" : "🔥"}
-                      </span>
-                      <div>
-                        <div className="chaos-title">
-                          <strong>Уровень нейрохаоса</strong>
-                          <b>{state.chaos!.level}%</b>
+                    {state.settings.gameMode !== "classic" && (
+                      <div className="chaos-banner">
+                        <span className="brain">
+                          {state.chaos!.level === 0 ? "🧠" : "🔥"}
+                        </span>
+                        <div>
+                          <div className="chaos-title">
+                            <strong>Уровень нейрохаоса</strong>
+                            <b>{state.chaos!.level}%</b>
+                          </div>
+                          <div className="chaos-track">
+                            <span style={{ width: `${state.chaos!.level}%` }} />
+                          </div>
+                          <p>{state.chaos!.label}</p>
                         </div>
-                        <div className="chaos-track">
-                          <span style={{ width: `${state.chaos!.level}%` }} />
-                        </div>
-                        <p>{state.chaos!.label}</p>
                       </div>
-                    </div>
+                    )}
                     <ModifierCard state={state} inline />
                     <div className="task-heading">
                       <h1>
@@ -945,11 +992,7 @@ function App() {
                         className="prompt-form"
                         onSubmit={(e) => {
                           e.preventDefault();
-                          void act("submit", {
-                            matchId: state.matchId,
-                            roundId: state.roundId,
-                            prompt: draft,
-                          });
+                          void submitPrompt();
                         }}
                       >
                         <label className="sr-only" htmlFor="prompt">
@@ -961,9 +1004,7 @@ function App() {
                           <textarea
                             id="prompt"
                             placeholder="Напиши свой промпт…"
-                            disabled={
-                              state.ownTask?.submitted || busy || !connected
-                            }
+                            disabled={state.ownTask?.submitted || submitting}
                             value={
                               state.ownTask?.submitted
                                 ? state.ownTask.ownSubmittedPrompt || ""
@@ -973,7 +1014,7 @@ function App() {
                               const v = [...e.target.value]
                                 .slice(0, 300)
                                 .join("");
-                              setDraft(v);
+                              setDraftInput({ key: draftKey, value: v });
                               sessionStorage.setItem(draftKey, v);
                             }}
                           />
@@ -992,15 +1033,16 @@ function App() {
                           className={`primary submit ${state.ownTask?.submitted ? "accepted" : ""}`}
                           disabled={
                             state.ownTask?.submitted ||
-                            busy ||
-                            !connected ||
+                            submitting ||
                             !draft.trim() ||
                             seconds === 0
                           }
                         >
                           {state.ownTask?.submitted
                             ? "Промпт принят ✓"
-                            : "✦ Отправить промпт →"}
+                            : submitting
+                              ? "Отправляем…"
+                              : "✦ Отправить промпт →"}
                         </button>
                       </form>
                     )}
@@ -1031,15 +1073,49 @@ function App() {
                       ? "Открывай ходы по одному — все смотрят вместе."
                       : "Ведущий открывает историю. Все видят одни и те же ходы."}
                   </p>
-                  {state.reveal!.chains.map((chain) => (
+                  <div
+                    className="chain-tabs"
+                    role="group"
+                    aria-label="Выбор цепочки"
+                  >
+                    {reveal!.chains.map(({ index }) => (
+                      <button
+                        key={index}
+                        className="secondary"
+                        aria-pressed={chain?.index === index}
+                        onClick={() =>
+                          setChainSelection({
+                            matchId: state.matchId!,
+                            cursor: reveal!.chain,
+                            index,
+                          })
+                        }
+                      >
+                        Цепочка {index + 1}
+                      </button>
+                    ))}
+                  </div>
+                  {chain && (
                     <section key={chain.index} className="chain">
-                      <h2>✦ Цепочка {chain.index + 1}</h2>
+                      <div className="chain-heading">
+                        <h2>✦ Цепочка {chain.index + 1}</h2>
+                        {chainComplete &&
+                          chain.turns.some(({ imageId }) => imageId) && (
+                            <a
+                              className="secondary"
+                              download
+                              href={`/api/rooms/${state.code}/matches/${state.matchId}/chains/${chain.index}/gif`}
+                            >
+                              Скачать GIF
+                            </a>
+                          )}
+                      </div>
                       <div className="reveal-steps">
                         {chain.turns.map((t) => (
                           <RevealCard key={t.id} turn={t} />
                         ))}
                       </div>
-                      {chain.turns.length === state.roundCount &&
+                      {chainComplete &&
                         chain.turns[0].imageId &&
                         chain.turns.at(-1)!.imageId && (
                           <div className="comparison">
@@ -1061,7 +1137,7 @@ function App() {
                           </div>
                         )}
                     </section>
-                  ))}
+                  )}
                   <div className="reveal-controls">
                     {host ? (
                       <button
@@ -1098,7 +1174,9 @@ function App() {
                   <Robot large />
                   <h1>Комната закрыта</h1>
                   <p>
-                    Эту историю закончили. Следующая может быть ещё страннее.
+                    {state.closedReason === "room_empty"
+                      ? "Комната закрылась автоматически, потому что все игроки отключились."
+                      : "Эту историю закончили. Следующая может быть ещё страннее."}
                   </p>
                   <button className="primary" onClick={reset}>
                     На главную
@@ -1108,10 +1186,6 @@ function App() {
             </main>
           </>
         )}
-        <footer>
-          Сделано для своих. И для совершенно непредсказуемых историй.{" "}
-          <span>✦</span>
-        </footer>
       </div>
       {help && (
         <div className="modal-backdrop" onClick={() => setHelp(false)}>

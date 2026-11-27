@@ -5,6 +5,39 @@ import { Engine } from "../server/engine.js";
 import { Store } from "../server/store.js";
 import { timers } from "../shared/types.js";
 describe("Игровой движок", () => {
+  it("Обычный режим убирает эффекты, ползунок задаёт предел хаоса", () => {
+    const s = setup();
+    try {
+      const settings = {
+        writeSeconds: 60,
+        modifierMode: "shared",
+        chaosMax: 50,
+      } as const;
+      for (const gameMode of ["classic", "chaos"] as const) {
+        const { room, player } = s.engine.create("Ведущий", 0, "", {
+          ...settings,
+          gameMode,
+        });
+        s.engine.join(room, "Друг 1", 1);
+        s.engine.join(room, "Друг 2", 2);
+        s.cmd("start", {}, player, room);
+        for (let round = 1; round <= 3; round++) {
+          const view = s.engine.view(room, player);
+          expect(view.settings).toMatchObject({ ...settings, gameMode });
+          expect(view.chaos?.level).toBe(
+            gameMode === "classic" ? 0 : [0, 30, 50][round - 1],
+          );
+          for (const t of s.engine.current(room)) {
+            if (gameMode === "classic") expect(t.modifierId).toBeUndefined();
+            t.status = "success";
+          }
+          s.engine.advance(room);
+        }
+      }
+    } finally {
+      s.close();
+    }
+  });
   it("Настройки только ведущему, фиксируются на матч", () => {
     const s = setup();
     try {
@@ -230,6 +263,51 @@ describe("Игровой движок", () => {
           .match!.turns.filter((t) => t.round === 1)
           .every((t) => ["fallback", "rejected"].includes(t.status)),
       ).toBe(true);
+    } finally {
+      s.close();
+    }
+  });
+  it("Новые комнаты открываются, пустые игры закрываются, подключённые остаются", () => {
+    const s = setup();
+    try {
+      const lobby = s.engine.create("Ведущий", 0, "Пустое лобби").room;
+      const occupied = s.engine.create("Ведущий", 0, "Открытое лобби");
+      const finished = s.engine.create("Ведущий", 0, "Завершённая игра").room;
+      finished.phase = "FINISHED";
+      s.engine.connected(occupied.room, occupied.player, 1);
+      s.engine.connected(s.room, s.player, 1);
+      s.cmd("start");
+      const pending = s.engine.current(s.room)[0];
+      s.engine.submit(pending, "Робот");
+      pending.running = true;
+
+      s.setTime(s.room.lastActivityAt + s.c.emptyRoomMs - 1);
+      s.engine.connected(s.room, s.player, -1);
+      s.engine.tick();
+      expect(lobby.phase).toBe("LOBBY");
+      expect(s.room.phase).not.toBe("CLOSED");
+
+      s.setTime(s.room.lastActivityAt + s.c.emptyRoomMs);
+      s.engine.tick();
+      expect(lobby.phase).toBe("CLOSED");
+      expect(occupied.room.phase).toBe("LOBBY");
+      expect(finished.phase).toBe("FINISHED");
+      expect(s.room.phase).toBe("CLOSED");
+      expect(pending).toMatchObject({
+        status: "fallback",
+        reason: "room_empty",
+        running: false,
+      });
+      expect(
+        s.store.load().find(({ id }) => id === s.room.id)?.closedReason,
+      ).toBe("room_empty");
+
+      s.engine.cleanup();
+      expect(s.engine.get(s.room.code).phase).toBe("CLOSED");
+      s.setTime(s.room.lastActivityAt + s.c.retentionMs + 1);
+      s.engine.cleanup();
+      expect(() => s.engine.get(s.room.code)).toThrow("Комната не найдена");
+      expect(s.engine.get(occupied.room.code).phase).toBe("LOBBY");
     } finally {
       s.close();
     }

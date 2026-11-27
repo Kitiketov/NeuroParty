@@ -1,6 +1,7 @@
 import { it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
+import sharp from "sharp";
 import { io as client, type Socket } from "socket.io-client";
 import { createApp } from "../server/app.js";
 import { config, until } from "./helpers.js";
@@ -69,7 +70,25 @@ it("HTTP и 16 Socket.IO клиентов: сессии, изоляция ком
         },
       });
     expect((await post(1, "start")).statusCode).toBe(403);
+    const updatedSettings = {
+      writeSeconds: 60,
+      modifierMode: "shared",
+      gameMode: "classic",
+      chaosMax: 65,
+    };
+    expect((await post(1, "settings", updatedSettings)).statusCode).toBe(403);
+    expect(
+      (await post(0, "settings", { ...updatedSettings, chaosMax: 66 }))
+        .statusCode,
+    ).toBe(400);
+    const updated = await post(0, "settings", updatedSettings);
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().settings).toEqual(updatedSettings);
     expect((await post(0, "start")).statusCode).toBe(200);
+    expect(
+      (await post(0, "settings", { ...updatedSettings, gameMode: "chaos" }))
+        .statusCode,
+    ).toBe(409);
     const m = engine.get(r.code).match!;
     for (let i = 0; i < 8; i++)
       expect(
@@ -134,6 +153,33 @@ it("HTTP и 16 Socket.IO клиентов: сессии, изоляция ком
       headers: { cookie: r.cookies[0] },
     });
     expect(restored.json().ownTask).toEqual(assignment);
+    const gifUrl = `/api/rooms/${r.code}/matches/${m.id}/chains/0/gif`;
+    const download = (cookie: string, url = gifUrl) =>
+      app.inject({ url, headers: { cookie } });
+    expect((await download(r.cookies[0])).statusCode).toBe(404);
+    while (engine.get(r.code).phase === "WRITING") {
+      m.deadlineAt = Date.now();
+      engine.tick();
+    }
+    expect(engine.get(r.code).phase).toBe("REVEAL");
+    expect((await download(r.cookies[0])).statusCode).toBe(404);
+    for (let step = 1; step < m.order.length; step++)
+      expect((await post(0, "next")).statusCode).toBe(200);
+    expect((await download(rooms[1].cookies[0])).statusCode).toBe(401);
+    expect(
+      (await download(r.cookies[0], gifUrl.replace("/0/gif", "/1/gif")))
+        .statusCode,
+    ).toBe(404);
+    const gif = await download(r.cookies[1]);
+    expect(gif.statusCode).toBe(200);
+    expect(gif.headers["content-type"]).toBe("image/gif");
+    expect(gif.headers["content-disposition"]).toContain("chain-1.gif");
+    expect(gif.headers["cache-control"]).toBe("private, no-store");
+    const metadata = await sharp(gif.rawPayload, { animated: true }).metadata();
+    expect(metadata.pages).toBe(m.order.length);
+    expect(metadata.delay).toEqual([
+      1400, 1400, 1400, 1400, 1400, 1400, 1400, 2400,
+    ]);
     expect((await app.inject({ url: "/health" })).json()).toEqual({ ok: true });
   } finally {
     await app.close();

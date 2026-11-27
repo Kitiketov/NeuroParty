@@ -6,7 +6,7 @@ import {
   chooseModifier,
   chaosLabel,
   modifier,
-  schedules,
+  roundChaos,
   shuffled,
 } from "./chaos.js";
 import { terminal, type Room, type Player, type Turn } from "./model.js";
@@ -84,12 +84,12 @@ export class Engine {
       } satisfies Player,
     };
   }
-  create(nickname: string, avatarId: number, name: string) {
-    if (
-      [...this.rooms.values()].filter((r) => r.phase !== "CLOSED").length >=
-      this.config.maxRooms
-    )
-      throw new GameError("Все комнаты заняты. Попробуйте позже.", 409);
+  create(
+    nickname: string,
+    avatarId: number,
+    name: string,
+    settings?: Settings,
+  ) {
     const { token, player } = this.newPlayer(nickname, avatarId);
     let code = "";
     do {
@@ -101,7 +101,7 @@ export class Engine {
       name: name || "Комната нейрохаоса",
       hostId: player.id,
       phase: "LOBBY",
-      settings: { writeSeconds: 120, modifierMode: "individual" },
+      settings: { writeSeconds: 120, modifierMode: "individual", ...settings },
       players: [player],
       version: 0,
       createdAt: this.now(),
@@ -122,6 +122,11 @@ export class Engine {
         };
       } catch {}
     }
+    if (r.phase === "CLOSED")
+      throw new GameError(
+        "Эта комната уже закрыта. Попросите новую ссылку.",
+        410,
+      );
     if (r.phase !== "LOBBY")
       throw new GameError(
         "Игра уже началась. Дождитесь следующего матча.",
@@ -137,9 +142,10 @@ export class Engine {
   }
   connected(r: Room, p: Player, delta: number) {
     const count = Math.max(0, (this.connections.get(p.id) || 0) + delta);
-    this.connections.set(p.id, count);
+    if (count) this.connections.set(p.id, count);
+    else this.connections.delete(p.id);
     if (!count) p.disconnectedAt = this.now();
-    r.lastActivityAt = this.now();
+    if (r.phase !== "CLOSED") r.lastActivityAt = this.now();
     this.save(r);
   }
   isConnected(p: Player) {
@@ -170,12 +176,27 @@ export class Engine {
         phase("LOBBY");
         if (
           !timers.includes(b.writeSeconds as (typeof timers)[number]) ||
-          !["individual", "shared"].includes(String(b.modifierMode))
+          !["individual", "shared"].includes(String(b.modifierMode)) ||
+          (b.gameMode !== undefined &&
+            b.gameMode !== "chaos" &&
+            b.gameMode !== "classic") ||
+          (b.chaosMax !== undefined &&
+            (typeof b.chaosMax !== "number" ||
+              b.chaosMax < 25 ||
+              b.chaosMax > 100 ||
+              b.chaosMax % 5 !== 0))
         )
           throw new GameError("Неверные настройки");
         r.settings = {
+          ...r.settings,
           writeSeconds: Number(b.writeSeconds),
           modifierMode: b.modifierMode as Settings["modifierMode"],
+          ...(b.gameMode !== undefined
+            ? { gameMode: b.gameMode as Settings["gameMode"] }
+            : {}),
+          ...(b.chaosMax !== undefined
+            ? { chaosMax: b.chaosMax as number }
+            : {}),
         };
         break;
       case "start":
@@ -251,9 +272,7 @@ export class Engine {
       case "abort":
         host();
         phase("WRITING", "GENERATING", "REVEAL", "FINISHED", "LOBBY");
-        for (const t of r.match?.turns || [])
-          if (!terminal(t)) this.fallback(t, "aborted");
-        r.phase = "CLOSED";
+        this.closeRoom(r, "aborted");
         break;
       case "leave":
         p.left = true;
@@ -293,7 +312,7 @@ export class Engine {
     m.deadlineAt = this.now() + m.settings.writeSeconds * 1000;
     m.generationDeadlineAt = undefined;
     r.phase = "WRITING";
-    const level = schedules[m.order.length][m.round - 1];
+    const level = roundChaos(m.settings, m.order.length, m.round);
     const common =
       m.settings.modifierMode === "shared"
         ? chooseModifier(level, m.sharedPrevious, this.rng)
@@ -359,7 +378,19 @@ export class Engine {
       r.phase = "FINISHED";
   }
   tick() {
+    const now = this.now();
     for (const r of this.rooms.values()) {
+      if (r.phase === "CLOSED") continue;
+      if (
+        r.phase !== "FINISHED" &&
+        now - r.lastActivityAt >= this.config.emptyRoomMs &&
+        !r.players.some((p) => this.isConnected(p))
+      ) {
+        this.closeRoom(r, "room_empty");
+        r.lastActivityAt = now;
+        this.save(r);
+        continue;
+      }
       let changed = false;
       const host = r.players.find((p) => p.id === r.hostId);
       if (
@@ -404,10 +435,17 @@ export class Engine {
       if (changed) this.save(r);
     }
   }
+  private closeRoom(r: Room, reason: "aborted" | "room_empty") {
+    for (const t of r.match?.turns || [])
+      if (!terminal(t)) this.fallback(t, reason);
+    r.phase = "CLOSED";
+    r.closedReason = reason;
+  }
   view(r: Room, p: Player): State {
     const m = r.match,
       turns = this.current(r);
     const v: State = {
+      closedReason: r.closedReason,
       code: r.code,
       name: r.name,
       phase: r.phase,
@@ -437,8 +475,8 @@ export class Engine {
         roundCount: m.order.length,
         deadlineAt: m.deadlineAt,
         chaos: {
-          level: schedules[m.order.length][m.round - 1],
-          label: chaosLabel(schedules[m.order.length][m.round - 1]),
+          level: roundChaos(m.settings, m.order.length, m.round),
+          label: chaosLabel(roundChaos(m.settings, m.order.length, m.round)),
         },
       });
       if (["WRITING", "GENERATING"].includes(r.phase)) {

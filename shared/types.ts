@@ -12,7 +12,15 @@ export const timers = [30, 60, 90, 120, 180] as const;
 export type Settings = {
   writeSeconds: number;
   modifierMode: "individual" | "shared";
+  gameMode?: "chaos" | "classic";
+  chaosMax?: number;
 };
+export const defaultSettings = {
+  writeSeconds: 120,
+  modifierMode: "individual",
+  gameMode: "chaos",
+  chaosMax: 100,
+} as const satisfies Settings;
 export type ModifierId =
   "amnesia" | "hallucination" | "substitution" | "censorship" | "role_swap";
 export type Modifier = {
@@ -38,6 +46,7 @@ export type RevealTurn = {
   auto: boolean;
 };
 export type State = {
+  closedReason?: "aborted" | "room_empty";
   code: string;
   name: string;
   phase: Phase;
