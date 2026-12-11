@@ -1,3 +1,5 @@
+import { AvatarEditor } from "./avatar-editor.js";
+import { AdminPanel } from "./admin.js";
 import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
@@ -12,16 +14,7 @@ import "@fontsource/nunito/latin-600.css";
 import "@fontsource/nunito/latin-800.css";
 import "@fontsource/nunito/latin-900.css";
 import "./style.css";
-// getRandomValues also works on a friend's plain-HTTP LAN address.
-function commandId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(
-    "",
-  );
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
+import { commandId } from "./command-id.js";
 function countLabel(n: number, one: string, few: string, many: string) {
   return n === 1 ? one : n >= 2 && n <= 4 ? few : many;
 }
@@ -127,7 +120,8 @@ function ModifierCard({
   state: State;
   inline?: boolean;
 }) {
-  if (state.settings.gameMode === "classic") return null;
+  if (["classic", "phrases"].includes(state.settings.gameMode || ""))
+    return null;
   return (
     <aside
       className={`modifier-panel panel ${inline ? "inline-modifier" : "desktop-modifier"}`}
@@ -198,11 +192,22 @@ const reasons: Record<string, string> = {
   transient: "Ошибка провайдера",
   aborted: "Игра завершена ведущим",
 };
+function PlayerAvatar({
+  player,
+}: {
+  player: { avatarId: number; avatarImage?: string };
+}) {
+  return player.avatarImage ? (
+    <img className="avatar photo-avatar" src={player.avatarImage} alt="" />
+  ) : (
+    <span className="avatar">{avatars[player.avatarId]}</span>
+  );
+}
 function RevealCard({ turn }: { turn: RevealTurn }) {
   return (
     <article className="reveal-card">
       <div className="turn-heading">
-        <span className="avatar">{avatars[turn.avatarId]}</span>
+        <PlayerAvatar player={turn} />
         <div>
           <strong>{turn.author}</strong>
           <small>
@@ -283,11 +288,13 @@ function App() {
   const [nickname, setNickname] = useState(
       localStorage.getItem("ng_nickname") || "",
     ),
+    [admin, setAdmin] = useState(false),
     [roomName, setRoomName] = useState(""),
     [joinCode, setJoinCode] = useState(
       new URLSearchParams(location.search).get("room") || "",
     ),
     [avatar, setAvatar] = useState(0),
+    [avatarImage, setAvatarImage] = useState<string>(),
     [invite, setInvite] = useState(""),
     [config, setConfig] = useState({ demo: false, requiresInvite: false }),
     [draftInput, setDraftInput] = useState({ key: "", value: "" }),
@@ -347,7 +354,10 @@ function App() {
   };
   useEffect(() => {
     void api("/config")
-      .then(setConfig)
+      .then((c) => {
+        setConfig(c);
+        setAvatarImage(c.avatarImage);
+      })
       .catch(() =>
         setError(
           "Сервер недоступен. Обновите страницу через несколько секунд.",
@@ -375,6 +385,10 @@ function App() {
     });
     socket.on("disconnect", () => setConnected(false));
     socket.on("connect_error", () => setConnected(false));
+    socket.on("room:removed", (reason: string) => {
+      reset();
+      setError(reason);
+    });
     socket.on("state:update", accept);
     return () => {
       socket.disconnect();
@@ -392,6 +406,15 @@ function App() {
         ? sessionStorage.getItem(draftKey) || ""
         : "";
   const submitting = !!state?.roundId && pendingRound === state.roundId;
+  const savePhoto = async (image: string | null) => {
+    setBusy(true);
+    try {
+      const result = await api("/avatar-profile", { avatarImage: image });
+      setAvatarImage(result.avatarImage);
+    } finally {
+      setBusy(false);
+    }
+  };
   const enter = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy || !nickname.trim()) return;
@@ -545,7 +568,7 @@ function App() {
         <CloudBank className="sky-clouds sky-clouds-left" />
         <CloudBank className="sky-clouds sky-clouds-right" />
       </div>
-      <div className="app">
+      <div className="app" data-room-theme={state?.theme}>
         <header className="header">
           <a
             className="brand"
@@ -567,6 +590,11 @@ function App() {
             </div>
           </a>
           <div className="header-actions">
+            {!admin && (
+              <button className="secondary" onClick={() => setAdmin(true)}>
+                Админ-панель
+              </button>
+            )}
             {(state?.demo || config.demo) && (
               <span className="demo-tag">Демо · без AI-расходов</span>
             )}
@@ -598,6 +626,12 @@ function App() {
         )}
         {booting ? (
           <div className="loading panel">Восстанавливаем комнату…</div>
+        ) : admin ? (
+          <AdminPanel
+            currentRoom={state?.code}
+            api={api}
+            close={() => setAdmin(false)}
+          />
         ) : !state ? (
           <main className="landing">
             <section className="hero">
@@ -666,14 +700,31 @@ function App() {
                         type="button"
                         key={a}
                         aria-label={`Аватар ${i + 1}: ${a}`}
-                        aria-pressed={avatar === i}
-                        className={avatar === i ? "selected" : ""}
-                        onClick={() => setAvatar(i)}
+                        aria-pressed={!avatarImage && avatar === i}
+                        className={
+                          !avatarImage && avatar === i ? "selected" : ""
+                        }
+                        disabled={busy}
+                        onClick={() => {
+                          setAvatar(i);
+                          if (avatarImage)
+                            void savePhoto(null).catch((e) =>
+                              setError(e.message),
+                            );
+                        }}
                       >
                         {a}
                       </button>
                     ))}
                   </div>
+                  {avatarImage && (
+                    <img
+                      className="custom-avatar"
+                      src={avatarImage}
+                      alt="Ваш выбранный аватар"
+                    />
+                  )}
+                  <AvatarEditor onSave={savePhoto} />
                 </fieldset>
                 {mode === "create" ? (
                   <>
@@ -799,6 +850,26 @@ function App() {
                     </button>
                   )}
                 </div>
+                {state.phase === "LOBBY" && (
+                  <details className="room-avatar-editor">
+                    <summary>Изменить свой аватар</summary>
+                    <AvatarEditor
+                      onSave={async (image) => {
+                        const next = await api(
+                          "/rooms/" + state.code + "/avatar",
+                          { avatarImage: image },
+                        );
+                        if (latest.current?.code === next.code) accept(next);
+                        setAvatarImage(
+                          next.players.find(
+                            (p: State["players"][number]) =>
+                              p.id === next.selfId,
+                          )?.avatarImage,
+                        );
+                      }}
+                    />
+                  </details>
+                )}
                 <div className="player-title">
                   <h3>
                     <RoomIcon name="people" /> Игроки
@@ -806,43 +877,64 @@ function App() {
                   <span>{state.players.length} / 8</span>
                 </div>
                 <ul>
-                  {state.players.map((p) => (
-                    <li
-                      key={p.id}
-                      className={`${p.id === state.selfId ? "self" : ""} ${p.submitted ? "ready" : ""}`}
-                    >
-                      <span className="avatar">{avatars[p.avatarId]}</span>
-                      <div className="player-name">
-                        <strong>
-                          {p.nickname}
-                          {p.id === state.selfId && <small> · ты</small>}
-                        </strong>
-                        <span>
-                          {p.id === state.hostId
-                            ? "♛ Ведущий"
-                            : !p.connected
-                              ? "Не в сети"
-                              : p.submitted
-                                ? "Промпт принят"
-                                : "В игре"}
-                        </span>
-                      </div>
-                      <span
-                        className="player-status"
-                        aria-label={
-                          p.submitted
-                            ? "Готов"
-                            : p.connected
-                              ? "На связи"
-                              : "Не в сети"
-                        }
+                  {state.players.map((p) => {
+                    const explaining =
+                      state.phase === "WRITING" &&
+                      state.phraseGame?.speaker === p.id;
+                    return (
+                      <li
+                        key={p.id}
+                        className={`${p.id === state.selfId ? "self" : ""} ${!state.phraseGame && p.submitted ? "ready" : ""}`}
                       >
-                        {p.submitted ? "✓" : p.connected ? "·" : "○"}
-                      </span>
-                    </li>
-                  ))}
+                        <PlayerAvatar player={p} />
+                        <div className="player-name">
+                          <strong>
+                            {p.nickname}
+                            {p.id === state.selfId && <small> · ты</small>}
+                          </strong>
+                          <span>
+                            {explaining
+                              ? state.phraseGame?.pending
+                                ? "Создаёт картинку"
+                                : "Объясняет фразу"
+                              : p.id === state.hostId
+                                ? "♛ Ведущий"
+                                : p.bot
+                                  ? "Демо-бот"
+                                  : !p.connected
+                                    ? "Не в сети"
+                                    : p.submitted
+                                      ? "Промпт принят"
+                                      : "В игре"}
+                          </span>
+                        </div>
+                        <span
+                          className="player-status"
+                          aria-label={
+                            explaining
+                              ? "Объясняющий"
+                              : !state.phraseGame && p.submitted
+                                ? "Готов"
+                                : p.connected
+                                  ? "На связи"
+                                  : "Не в сети"
+                          }
+                        >
+                          {explaining ? (
+                            <RoomIcon name="picture" />
+                          ) : !state.phraseGame && p.submitted ? (
+                            "✓"
+                          ) : p.connected ? (
+                            "·"
+                          ) : (
+                            "○"
+                          )}
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
-                {playing ? (
+                {state.phraseGame ? null : playing ? (
                   <div className="progress-card">
                     <div>
                       <span>Отправили промпт</span>
@@ -912,6 +1004,17 @@ function App() {
                         "раундов",
                       )}
                     </span>
+                    {host && state.demo && (
+                      <button
+                        className="secondary"
+                        disabled={
+                          busy || !connected || state.players.length >= 8
+                        }
+                        onClick={() => void act("addBot")}
+                      >
+                        Добавить бота
+                      </button>
+                    )}
                     {host ? (
                       <button
                         className="primary"
@@ -928,19 +1031,143 @@ function App() {
                     )}
                   </div>
                   <p className="fineprint">
-                    Опиши картинку → передай дальше → раскройте все превращения
-                    вместе. Здесь нет очков — только ваша история.
+                    {state.settings.gameMode === "phrases"
+                      ? "Каждый один раз объясняет фразу картинками. Остальные угадывают до первого верного ответа или конца таймера."
+                      : "Опиши картинку → передай дальше → раскройте все превращения вместе. Здесь нет очков — только ваша история."}
                   </p>
+                </section>
+              ) : state.pausedAt !== undefined ? (
+                <section className="panel phrase-panel">
+                  <h1>Игра на паузе</h1>
+                  <p>Администратор может продолжить раунд.</p>
+                </section>
+              ) : state.phraseGame ? (
+                <section className="panel phrase-panel">
+                  <h1>
+                    {state.phase === "FINISHED"
+                      ? "Итоги игры"
+                      : "Раунд " +
+                        state.roundNumber +
+                        " из " +
+                        state.roundCount}
+                  </h1>
+                  {state.phase === "WRITING" && (
+                    <>
+                      <p>
+                        Объясняет{" "}
+                        <strong>
+                          {
+                            state.players.find(
+                              (p) => p.id === state.phraseGame!.speaker,
+                            )?.nickname
+                          }
+                        </strong>{" "}
+                        · {seconds} с
+                      </p>
+                      <p>Картинки: {state.phraseGame.images.length} / 4</p>
+                      {state.phraseGame.phrase && (
+                        <h2>{state.phraseGame.phrase}</h2>
+                      )}
+                      <div className="phrase-images">
+                        {state.phraseGame.images.map((id) => (
+                          <img
+                            key={id}
+                            src={"/api/images/" + id}
+                            alt="Подсказка объясняющего"
+                          />
+                        ))}
+                      </div>
+                      <form
+                        key={state.roundId}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const input = e.currentTarget.elements.namedItem(
+                            "answer",
+                          ) as HTMLInputElement;
+                          void act(
+                            state.selfId === state.phraseGame!.speaker
+                              ? "submit"
+                              : "guess",
+                            {
+                              matchId: state.matchId,
+                              roundId: state.roundId,
+                              prompt: input.value,
+                            },
+                          );
+                          input.value = "";
+                        }}
+                      >
+                        <label>
+                          {state.selfId === state.phraseGame.speaker
+                            ? "Опишите картинку для остальных"
+                            : "Ваша догадка"}{" "}
+                          <input
+                            required
+                            maxLength={300}
+                            name="answer"
+                            autoComplete="off"
+                          />
+                        </label>
+                        <button
+                          className="primary"
+                          disabled={
+                            !connected ||
+                            busy ||
+                            (state.selfId === state.phraseGame.speaker &&
+                              (state.phraseGame.pending ||
+                                state.phraseGame.images.length >= 4))
+                          }
+                        >
+                          {state.selfId === state.phraseGame.speaker
+                            ? state.phraseGame.pending
+                              ? "Генерация…"
+                              : "Создать картинку"
+                            : "Угадать"}
+                        </button>
+                      </form>
+                    </>
+                  )}
+                  {state.phraseGame.history.map((h, i) => (
+                    <div key={i}>
+                      <h3>
+                        Раунд {i + 1} · {h.phrase}
+                      </h3>
+                      <p>
+                        {h.winner
+                          ? "Угадал игрок " +
+                            state.players.find((p) => p.id === h.winner)
+                              ?.nickname
+                          : "Время вышло"}
+                      </p>
+                      <div className="phrase-images">
+                        {h.images.map((id) => (
+                          <img
+                            key={id}
+                            src={"/api/images/" + id}
+                            alt="Подсказка раунда"
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {state.phase === "FINISHED" && host && (
+                    <button
+                      className="primary"
+                      onClick={() => void act("return")}
+                    >
+                      Вернуться в лобби
+                    </button>
+                  )}
                 </section>
               ) : playing ? (
                 <>
                   <section
-                    className={`play-main panel ${state.settings.gameMode === "classic" ? "classic-round" : ""}`}
+                    className={`play-main panel ${["classic", "phrases"].includes(state.settings.gameMode || "") ? "classic-round" : ""}`}
                   >
                     <div className="round-bar">
                       <span className="round-pill">
-                        Раунд {state.roundNumber}{" "}
-                        <span>из {state.roundCount}</span>
+                        {state.ownTask?.phrase ? "Попытка" : "Раунд"}{" "}
+                        {state.roundNumber} <span>из {state.roundCount}</span>
                       </span>
                       <span
                         className={`clock ${seconds > 0 && seconds <= 10 && state.phase === "WRITING" ? "urgent" : ""}`}
@@ -957,7 +1184,9 @@ function App() {
                               )}:${(seconds % 60).toString().padStart(2, "0")}`}
                       </span>
                     </div>
-                    {state.settings.gameMode !== "classic" && (
+                    {!["classic", "phrases"].includes(
+                      state.settings.gameMode || "",
+                    ) && (
                       <div className="chaos-banner">
                         <span className="brain">
                           {state.chaos!.level === 0 ? "🧠" : "🔥"}
@@ -977,26 +1206,32 @@ function App() {
                     <ModifierCard state={state} inline />
                     <div className="task-heading">
                       <h1>
-                        {state.phase === "GENERATING"
-                          ? "Нейронка колдует…"
-                          : state.ownTask?.submitted
-                            ? "Промпт принят!"
-                            : state.ownTask?.kind === "describe"
-                              ? "Опиши картинку"
-                              : state.ownTask?.kind === "recovery"
-                                ? "Начни новую идею"
-                                : "Придумай что-нибудь!"}
+                        {state.ownTask?.phrase
+                          ? "«" + state.ownTask.phrase + "»"
+                          : state.phase === "GENERATING"
+                            ? "Нейронка колдует…"
+                            : state.ownTask?.submitted
+                              ? "Промпт принят!"
+                              : state.ownTask?.kind === "describe"
+                                ? "Опиши картинку"
+                                : state.ownTask?.kind === "recovery"
+                                  ? "Начни новую идею"
+                                  : "Придумай что-нибудь!"}
                       </h1>
                       <p>
-                        {state.phase === "GENERATING"
-                          ? `Готово картинок: ${state.resolvedCount} из ${state.players.length}. Совсем скоро передадим их дальше.`
-                          : state.ownTask?.submitted
-                            ? "Твоя идея уже в пути. Пока ждём остальных."
-                            : state.ownTask?.kind === "describe"
-                              ? "Что здесь происходит? Опиши так, чтобы нейронка смогла это нарисовать."
-                              : state.ownTask?.kind === "recovery"
-                                ? "Предыдущая картинка не появилась. Помоги цепочке продолжиться."
-                                : "Любая сцена, которую можно представить. Дальше начнётся самое интересное."}
+                        {state.ownTask?.phrase
+                          ? state.ownTask.submitted
+                            ? "Промпт принят. Ждём окончания попытки."
+                            : "Опиши сцену, которая передаст смысл твоей фразы."
+                          : state.phase === "GENERATING"
+                            ? `Готово картинок: ${state.resolvedCount} из ${state.players.length}. Совсем скоро передадим их дальше.`
+                            : state.ownTask?.submitted
+                              ? "Твоя идея уже в пути. Пока ждём остальных."
+                              : state.ownTask?.kind === "describe"
+                                ? "Что здесь происходит? Опиши так, чтобы нейронка смогла это нарисовать."
+                                : state.ownTask?.kind === "recovery"
+                                  ? "Предыдущая картинка не появилась. Помоги цепочке продолжиться."
+                                  : "Любая сцена, которую можно представить. Дальше начнётся самое интересное."}
                       </p>
                     </div>
                     <div
@@ -1089,8 +1324,8 @@ function App() {
                     )}
                     {state.demo && (
                       <p className="fineprint">
-                        Демо: картинки — тестовые иллюстрации, текстовые эффекты
-                        упрощены.
+                        В деморежиме промпт задаёт цвет и детали тестовой
+                        картинки с роботом.
                       </p>
                     )}
                   </section>
@@ -1139,7 +1374,11 @@ function App() {
                   {chain && (
                     <section key={chain.index} className="chain">
                       <div className="chain-heading">
-                        <h2>✦ Цепочка {chain.index + 1}</h2>
+                        <h2>
+                          {chain.phrase
+                            ? "«" + chain.phrase + "»"
+                            : "✦ Цепочка " + (chain.index + 1)}
+                        </h2>
                         {chainComplete &&
                           chain.turns.some(({ imageId }) => imageId) && (
                             <a

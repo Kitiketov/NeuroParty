@@ -1,3 +1,5 @@
+export const themes = ["original", "ocean", "sunset", "mint"] as const;
+export type Theme = (typeof themes)[number];
 export const avatars = [
   "🐱",
   "🐸",
@@ -12,7 +14,7 @@ export const timers = [30, 60, 90, 120, 180] as const;
 export type Settings = {
   writeSeconds: number;
   modifierMode: "individual" | "shared";
-  gameMode?: "chaos" | "classic";
+  gameMode?: "chaos" | "classic" | "phrases";
   chaosMax?: number;
 };
 export const defaultSettings = {
@@ -35,6 +37,7 @@ export type RevealTurn = {
   id: string;
   author: string;
   avatarId: number;
+  avatarImage?: string;
   round: number;
   originalPrompt?: string;
   effectivePrompt?: string;
@@ -46,6 +49,8 @@ export type RevealTurn = {
   auto: boolean;
 };
 export type State = {
+  pausedAt?: number;
+  theme?: Theme;
   closedReason?: "aborted" | "room_empty";
   code: string;
   name: string;
@@ -60,7 +65,9 @@ export type State = {
     id: string;
     nickname: string;
     avatarId: number;
+    avatarImage?: string;
     connected: boolean;
+    bot?: boolean;
     submitted: boolean;
   }[];
   matchId?: string;
@@ -71,7 +78,20 @@ export type State = {
   chaos?: { level: number; label: string };
   submittedCount: number;
   resolvedCount: number;
+  phraseGame?: {
+    speaker: string;
+    phrase?: string;
+    images: string[];
+    pending: boolean;
+    history: {
+      speaker: string;
+      phrase: string;
+      winner?: string;
+      images: string[];
+    }[];
+  };
   ownTask?: {
+    phrase?: string;
     kind: "initial" | "describe" | "recovery";
     inputImageId?: string;
     modifier?: Modifier;
@@ -81,6 +101,6 @@ export type State = {
   reveal?: {
     chain: number;
     step: number;
-    chains: { index: number; turns: RevealTurn[] }[];
+    chains: { index: number; phrase?: string; turns: RevealTurn[] }[];
   };
 };

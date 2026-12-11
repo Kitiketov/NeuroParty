@@ -1,7 +1,9 @@
+import sharp from "sharp";
 import { it, expect, vi, afterEach } from "vitest";
 import {
   AIError,
   MockImage,
+  providers,
   normalizeImage,
   normalizeRewrite,
   OpenAIImage,
@@ -106,4 +108,27 @@ it("Отказ безопасности классифицируется без 
       new AbortController().signal,
     ),
   ).rejects.toMatchObject({ kind: "rate_limit", retryAfterMs: 7000 });
+});
+
+it("В демо промпт задаёт вид тестовой картинки, оба адаптера работают без сети", async () => {
+  const fetcher = vi.fn(() => {
+    throw new Error("Неожиданный сетевой запрос");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const adapters = providers(config());
+  const signal = new AbortController().signal;
+  let previous: Buffer | undefined;
+  for (const prompt of ["Кот на Луне", "Радуга"]) {
+    const rewritten = await adapters.text.rewrite(
+      { prompt, modifierId: "hallucination", intensity: "light" },
+      signal,
+    );
+    const bytes = await adapters.image.generate(rewritten, signal);
+    expect((await sharp(bytes).metadata()).format).toBe("png");
+    const stats = await sharp(bytes).stats();
+    expect(stats.channels[0].stdev).toBeGreaterThan(0);
+    if (previous) expect(bytes.equals(previous)).toBe(false);
+    previous = bytes;
+  }
+  expect(fetcher).not.toHaveBeenCalled();
 });

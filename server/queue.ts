@@ -47,8 +47,10 @@ export class JobQueue {
         [...this.active.values()].filter((x) => x.stage === stage).length <
         limit
       ) {
-        const rooms = [...this.engine.rooms.values()].filter((r) =>
-          ["WRITING", "GENERATING"].includes(r.phase),
+        const rooms = [...this.engine.rooms.values()].filter(
+          (r) =>
+            r.pausedAt === undefined &&
+            ["WRITING", "GENERATING"].includes(r.phase),
         );
         const index = rooms.findIndex((r) => r.id === this.lastRoom[stage]);
         const ordered = [

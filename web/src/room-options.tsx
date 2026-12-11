@@ -5,6 +5,12 @@ export type RoomOptions = Required<Settings>;
 
 const modes = [
   {
+    value: "phrases",
+    icon: "💬",
+    title: "Объясни фразу",
+    text: "Один игрок объясняет секретную фразу картинками, остальные угадывают. Каждый объясняет один раз.",
+  },
+  {
     value: "chaos",
     icon: "⚡",
     title: "Нейрохаос",

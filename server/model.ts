@@ -1,11 +1,13 @@
-import type { ModifierId, Phase, Settings } from "../shared/types.js";
+import type { ModifierId, Phase, Settings, Theme } from "../shared/types.js";
 export type Player = {
   id: string;
   nickname: string;
   avatarId: number;
+  avatarImage?: string;
   tokenHash: string;
   disconnectedAt: number;
   left?: boolean;
+  bot?: boolean;
 };
 export type Turn = {
   id: string;
@@ -34,6 +36,13 @@ export type Turn = {
 export type Match = {
   id: string;
   order: string[];
+  phraseRounds?: {
+    phrase: string;
+    winner?: string;
+    botAttempted?: boolean;
+    botReadyAt?: number;
+  }[];
+  phrases?: Record<string, string>;
   settings: Settings;
   round: number;
   roundId: string;
@@ -48,6 +57,9 @@ export type Match = {
 export type Room = {
   id: string;
   code: string;
+  pausedAt?: number;
+  theme?: Theme;
+  phrasePool?: string[];
   name: string;
   hostId: string;
   phase: Phase;

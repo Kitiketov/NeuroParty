@@ -53,7 +53,7 @@ export function readConfig() {
     textConcurrency: number("TEXT_CONCURRENCY", 4, 1, 16),
     generationMs: number("ROUND_GENERATION_MAX_SECONDS", 180) * 1000,
     retentionMs: number("RETENTION_HOURS", 48) * 3600000,
-    emptyRoomMs: number("EMPTY_ROOM_TIMEOUT_MINUTES", 10) * 60_000,
+    emptyRoomMs: number("EMPTY_ROOM_TIMEOUT_SECONDS", 15) * 1000,
     dataDir: resolve(process.env.DATA_DIR || "data"),
     port: number("PORT", 3000, 1, 65535),
     origin,

@@ -1,3 +1,4 @@
+import { standardPhrases, displayPhrase, matchesPhrase } from "./phrases.js";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import type { State, Settings } from "../shared/types.js";
 import { timers } from "../shared/types.js";
@@ -29,6 +30,8 @@ const seeds = [
 ];
 export class Engine {
   rooms = new Map<string, Room>();
+  botControlUntil = new Map<string, number>();
+  globalPhrases = [...standardPhrases];
   connections = new Map<string, number>();
   onChange: (room: Room) => void = () => {};
   constructor(
@@ -38,8 +41,12 @@ export class Engine {
     public rng = Math.random,
   ) {
     for (const r of store.load()) {
+      r.phrasePool = [...this.globalPhrases];
       this.rooms.set(r.code, r);
-      for (const p of r.players) p.disconnectedAt = this.now();
+      for (const p of r.players) {
+        p.disconnectedAt = this.now();
+        delete p.avatarImage;
+      }
       for (const t of r.match?.turns || [])
         if (t.running && t.status === "pending") {
           t.running = false;
@@ -55,9 +62,25 @@ export class Engine {
     }
   }
   save(r: Room) {
+    if (this.rooms.get(r.code) !== r) return;
     r.version++;
     this.store.save(r);
     this.onChange(r);
+  }
+  removeRoom(r: Room) {
+    this.closeRoom(r, "room_empty");
+    this.rooms.delete(r.code);
+    for (const p of r.players) {
+      this.connections.delete(p.id);
+      this.botControlUntil.delete(p.id);
+    }
+    this.store.remove(r);
+    this.onChange(r);
+  }
+  resetServer() {
+    this.globalPhrases = [...standardPhrases];
+    for (const r of this.rooms.values()) this.removeRoom(r);
+    this.store.cleanupImages(Infinity, new Set());
   }
   get(code: string) {
     const r = this.rooms.get(code.toUpperCase());
@@ -71,7 +94,7 @@ export class Engine {
     if (!p) throw new GameError("Войдите в комнату", 401);
     return p;
   }
-  newPlayer(nickname: string, avatarId: number) {
+  newPlayer(nickname: string, avatarId: number, avatarImage?: string) {
     const token = randomBytes(32).toString("hex");
     return {
       token,
@@ -79,6 +102,7 @@ export class Engine {
         id: randomUUID(),
         nickname,
         avatarId,
+        avatarImage,
         tokenHash: hash(token),
         disconnectedAt: this.now(),
       } satisfies Player,
@@ -89,8 +113,9 @@ export class Engine {
     avatarId: number,
     name: string,
     settings?: Settings,
+    avatarImage?: string,
   ) {
-    const { token, player } = this.newPlayer(nickname, avatarId);
+    const { token, player } = this.newPlayer(nickname, avatarId, avatarImage);
     let code = "";
     do {
       code = randomBytes(4).toString("hex").slice(0, 6).toUpperCase();
@@ -101,6 +126,7 @@ export class Engine {
       name: name || "Комната нейрохаоса",
       hostId: player.id,
       phase: "LOBBY",
+      phrasePool: [...this.globalPhrases],
       settings: { writeSeconds: 120, modifierMode: "individual", ...settings },
       players: [player],
       version: 0,
@@ -112,7 +138,13 @@ export class Engine {
     this.save(r);
     return { room: r, token, player };
   }
-  join(r: Room, nickname: string, avatarId: number, existing?: string) {
+  join(
+    r: Room,
+    nickname: string,
+    avatarId: number,
+    existing?: string,
+    avatarImage?: string,
+  ) {
     if (existing) {
       try {
         return {
@@ -134,11 +166,83 @@ export class Engine {
       );
     if (r.players.length >= 8)
       throw new GameError("В комнате уже восемь игроков", 409);
-    const { token, player } = this.newPlayer(nickname, avatarId);
+    const { token, player } = this.newPlayer(nickname, avatarId, avatarImage);
     r.players.push(player);
     r.lastActivityAt = this.now();
     this.save(r);
     return { room: r, token, player };
+  }
+  addBot(r: Room) {
+    if (!this.config.demo)
+      throw new GameError("Боты доступны только в деморежиме", 403);
+    if (r.phase !== "LOBBY" || r.players.length >= 8)
+      throw new GameError(
+        "Добавить бота можно в лобби со свободным местом",
+        409,
+      );
+    const names = [
+      "Картошка",
+      "Морковка",
+      "Кабачок",
+      "Огурец",
+      "Тыква",
+      "Свёкла",
+      "Редис",
+      "Репа",
+    ];
+    const name = names
+      .map((n) => "Бот " + n)
+      .find((n) => !r.players.some((p) => p.nickname === n))!;
+    const { player } = this.newPlayer(name, r.players.length);
+    r.players.push({ ...player, bot: true });
+  }
+  playBots(r: Room) {
+    const m = r.match;
+    if (
+      !this.config.demo ||
+      !m?.phraseRounds ||
+      r.phase !== "WRITING" ||
+      this.now() >= m.deadlineAt
+    )
+      return;
+    const round = m.phraseRounds[m.round - 1];
+    if (this.now() < (round.botReadyAt ?? 0)) return;
+    const bots = r.players.filter(
+      (p) =>
+        p.bot && !p.left && (this.botControlUntil.get(p.id) || 0) <= this.now(),
+    );
+    const speaker = m.order[m.round - 1],
+      turns = this.current(r);
+    const explain = bots.find((p) => p.id === speaker);
+    const args = {
+      roundId: m.roundId,
+      matchId: m.id,
+      commandId: randomUUID(),
+      prompt: displayPhrase(round.phrase),
+    };
+    if (explain && !turns.length) {
+      this.command(r, explain, "submit", args);
+      return;
+    }
+    const guessers = bots.filter((p) => p.id !== speaker);
+    if (
+      !round.botAttempted &&
+      guessers.length &&
+      turns.some(
+        (t) =>
+          t.outputImageId && this.now() - (t.submittedAt ?? this.now()) >= 4000,
+      )
+    ) {
+      round.botAttempted = true;
+      if (this.rng() < 0.1)
+        this.command(
+          r,
+          guessers[Math.floor(this.rng() * guessers.length)],
+          "guess",
+          args,
+        );
+      else this.save(r);
+    }
   }
   connected(r: Room, p: Player, delta: number) {
     const count = Math.max(0, (this.connections.get(p.id) || 0) + delta);
@@ -155,6 +259,8 @@ export class Engine {
     return r.match?.turns.filter((t) => t.round === r.match!.round) || [];
   }
   command(r: Room, p: Player, type: string, b: Record<string, unknown>) {
+    if (r.pausedAt !== undefined && !["leave", "abort"].includes(type))
+      throw new GameError("Игра на паузе", 409);
     if (p.left) throw new GameError("Вы вышли из комнаты", 401);
     const key = `${p.id}:${b.commandId}`;
     if (r.commands.includes(key)) return;
@@ -171,6 +277,10 @@ export class Engine {
         throw new GameError("Состояние изменилось. Повторите действие.", 409);
     };
     switch (type) {
+      case "addBot":
+        host();
+        this.addBot(r);
+        break;
       case "settings":
         host();
         phase("LOBBY");
@@ -179,7 +289,8 @@ export class Engine {
           !["individual", "shared"].includes(String(b.modifierMode)) ||
           (b.gameMode !== undefined &&
             b.gameMode !== "chaos" &&
-            b.gameMode !== "classic") ||
+            b.gameMode !== "classic" &&
+            b.gameMode !== "phrases") ||
           (b.chaosMax !== undefined &&
             (typeof b.chaosMax !== "number" ||
               b.chaosMax < 25 ||
@@ -206,6 +317,7 @@ export class Engine {
         if (r.players.length < 3 || r.players.length > 8)
           throw new GameError("Для старта нужно от 3 до 8 игроков");
         r.match = {
+          phraseRounds: r.settings.gameMode === "phrases" ? [] : undefined,
           id: randomUUID(),
           order: shuffled(
             r.players.map((p) => p.id),
@@ -222,6 +334,7 @@ export class Engine {
         };
         this.nextRound(r);
         break;
+      case "guess":
       case "submit": {
         phase("WRITING");
         const m = r.match!;
@@ -231,6 +344,47 @@ export class Engine {
           this.tick();
           throw new GameError("Время вышло", 409);
         }
+        if (m.phraseRounds) {
+          const speaker = m.order[m.round - 1];
+          const text = typeof b.prompt === "string" ? b.prompt.trim() : "";
+          if (!text || text.length > 300)
+            throw new GameError("Введите от 1 до 300 символов");
+          if (type === "guess") {
+            if (speaker === p.id)
+              throw new GameError("Сейчас вы объясняете", 403);
+            const round = m.phraseRounds[m.round - 1];
+            if (!matchesPhrase(round.phrase, text))
+              throw new GameError("Пока не угадали. Попробуйте ещё!");
+            round.winner = p.id;
+            this.endPhraseRound(r);
+          } else {
+            if (speaker !== p.id)
+              throw new GameError("Сейчас объясняет другой игрок", 403);
+            if (this.current(r).some((t) => t.status === "pending"))
+              throw new GameError("Дождитесь картинки");
+            if (this.current(r).filter((t) => t.outputImageId).length >= 4)
+              throw new GameError(
+                "Уже созданы все четыре картинки этого раунда",
+                409,
+              );
+            const turn: Turn = {
+              id: randomUUID(),
+              round: m.round,
+              roundId: m.roundId,
+              chain: m.round - 1,
+              playerId: p.id,
+              stage: "image",
+              status: "waiting",
+              attempts: 0,
+              auto: false,
+              modifierOutcome: "none",
+            };
+            this.submit(turn, text);
+            m.turns.push(turn);
+          }
+          break;
+        }
+        if (type === "guess") throw new GameError("В этом режиме нет догадок");
         const t = this.current(r).find((t) => t.playerId === p.id)!;
         if (t.status !== "waiting") break;
         const prompt = typeof b.prompt === "string" ? b.prompt.trim() : "";
@@ -276,16 +430,21 @@ export class Engine {
         break;
       case "leave":
         p.left = true;
+        this.botControlUntil.delete(p.id);
         p.tokenHash = "";
         this.connections.delete(p.id);
         if (r.phase === "LOBBY")
           r.players = r.players.filter((x) => x.id !== p.id);
         if (r.hostId === p.id) {
           const successor =
-            r.players.find((x) => !x.left && this.isConnected(x)) ||
-            r.players.find((x) => !x.left);
+            r.players.find((x) => !x.bot && !x.left && this.isConnected(x)) ||
+            r.players.find((x) => !x.bot && !x.left);
           if (successor) r.hostId = successor.id;
           else if (r.phase === "LOBBY") r.phase = "CLOSED";
+        }
+        if (!r.players.some((x) => !x.bot && !x.left)) {
+          this.removeRoom(r);
+          return;
         }
         break;
       default:
@@ -305,6 +464,13 @@ export class Engine {
     t.modifierOutcome = t.modifierId ? "pending" : "none";
     if (!t.modifierId) t.effectivePrompt = prompt;
   }
+  endPhraseRound(r: Room) {
+    const m = r.match!;
+    for (const t of this.current(r))
+      if (!terminal(t)) this.fallback(t, "round_ended");
+    if (m.round === m.order.length) r.phase = "FINISHED";
+    else this.nextRound(r);
+  }
   nextRound(r: Room) {
     const m = r.match!;
     m.round++;
@@ -312,6 +478,15 @@ export class Engine {
     m.deadlineAt = this.now() + m.settings.writeSeconds * 1000;
     m.generationDeadlineAt = undefined;
     r.phase = "WRITING";
+    if (m.phraseRounds) {
+      const used = new Set(m.phraseRounds.map((x) => x.phrase));
+      const pool = r.phrasePool!.filter((x) => !used.has(x));
+      m.phraseRounds.push({
+        botReadyAt: this.now() + 3000,
+        phrase: pool[Math.floor(this.rng() * pool.length)],
+      });
+      return;
+    }
     const level = roundChaos(m.settings, m.order.length, m.round);
     const common =
       m.settings.modifierMode === "shared"
@@ -330,7 +505,9 @@ export class Engine {
         roundId: m.roundId,
         round: m.round,
         chain,
-        playerId: assignment(m.order, chain, m.round),
+        playerId: m.phrases
+          ? m.order[chain]
+          : assignment(m.order, chain, m.round),
         inputImageId: prev?.outputImageId,
         modifierId: id,
         modifierOutcome: id ? "pending" : "none",
@@ -355,7 +532,12 @@ export class Engine {
     if (t.modifierOutcome === "pending") t.modifierOutcome = "not_applied";
   }
   advance(r: Room) {
-    if (!["WRITING", "GENERATING"].includes(r.phase)) return;
+    if (
+      r.pausedAt !== undefined ||
+      r.match?.phraseRounds ||
+      !["WRITING", "GENERATING"].includes(r.phase)
+    )
+      return;
     const m = r.match!,
       turns = this.current(r);
     if (r.phase === "WRITING" && turns.every((t) => t.status !== "waiting")) {
@@ -380,17 +562,18 @@ export class Engine {
   tick() {
     const now = this.now();
     for (const r of this.rooms.values()) {
-      if (r.phase === "CLOSED") continue;
+      const present = r.players.filter((p) => !p.bot && !p.left);
       if (
-        r.phase !== "FINISHED" &&
-        now - r.lastActivityAt >= this.config.emptyRoomMs &&
-        !r.players.some((p) => this.isConnected(p))
+        !present.some((p) => this.isConnected(p)) &&
+        (!present.length ||
+          now - Math.max(...present.map((p) => p.disconnectedAt)) >=
+            this.config.emptyRoomMs)
       ) {
-        this.closeRoom(r, "room_empty");
-        r.lastActivityAt = now;
-        this.save(r);
+        this.removeRoom(r);
         continue;
       }
+      if (r.phase === "CLOSED" || r.pausedAt !== undefined) continue;
+      this.playBots(r);
       let changed = false;
       const host = r.players.find((p) => p.id === r.hostId);
       if (
@@ -407,9 +590,16 @@ export class Engine {
           changed = true;
         }
       }
-      if (r.phase === "WRITING" && this.now() >= r.match!.deadlineAt) {
+      if (
+        r.phase === "WRITING" &&
+        r.match?.phraseRounds &&
+        now >= r.match.deadlineAt
+      ) {
+        this.endPhraseRound(r);
+        changed = true;
+      } else if (r.phase === "WRITING" && this.now() >= r.match!.deadlineAt) {
         for (const t of this.current(r).filter((t) => t.status === "waiting")) {
-          if (t.round === 1)
+          if (t.round === 1 && !r.match?.phrases)
             this.submit(t, seeds[t.chain % seeds.length], true);
           else {
             t.status = "skipped";
@@ -446,6 +636,8 @@ export class Engine {
       turns = this.current(r);
     const v: State = {
       closedReason: r.closedReason,
+      theme: r.theme,
+      pausedAt: r.pausedAt,
       code: r.code,
       name: r.name,
       phase: r.phase,
@@ -458,7 +650,9 @@ export class Engine {
       players: r.players.map((x) => ({
         id: x.id,
         nickname: x.nickname,
+        bot: x.bot,
         avatarId: x.avatarId,
+        avatarImage: x.avatarImage,
         connected: this.isConnected(x),
         submitted: !!turns.find(
           (t) => t.playerId === x.id && t.status !== "waiting",
@@ -479,9 +673,35 @@ export class Engine {
           label: chaosLabel(roundChaos(m.settings, m.order.length, m.round)),
         },
       });
+      if (m.phraseRounds && r.phase !== "CLOSED") {
+        const speaker = m.order[m.round - 1];
+        const images = (n: number) =>
+          m.turns
+            .filter((t) => t.round === n && t.outputImageId)
+            .map((t) => t.outputImageId!);
+        v.phraseGame = {
+          speaker,
+          phrase:
+            speaker === p.id
+              ? displayPhrase(m.phraseRounds[m.round - 1].phrase)
+              : undefined,
+          images: images(m.round),
+          pending: turns.some((t) => t.status === "pending"),
+          history: m.phraseRounds
+            .slice(0, r.phase === "FINISHED" ? m.round : m.round - 1)
+            .map((round, i) => ({
+              speaker: m.order[i],
+              phrase: displayPhrase(round.phrase),
+              winner: round.winner,
+              images: images(i + 1),
+            })),
+        };
+        return v;
+      }
       if (["WRITING", "GENERATING"].includes(r.phase)) {
         const t = turns.find((t) => t.playerId === p.id)!;
         v.ownTask = {
+          phrase: m.phrases?.[p.id],
           kind:
             m.round === 1
               ? "initial"
@@ -500,6 +720,7 @@ export class Engine {
           step: m.revealStep,
           chains: Array.from({ length: m.revealChain + 1 }, (_, chain) => ({
             index: chain,
+            phrase: m.phrases?.[m.order[chain]],
             turns: m.turns
               .filter(
                 (t) =>
@@ -512,6 +733,7 @@ export class Engine {
                   id: t.id,
                   author: author.nickname,
                   avatarId: author.avatarId,
+                  avatarImage: author.avatarImage,
                   round: t.round,
                   originalPrompt:
                     t.status === "rejected" ? undefined : t.originalPrompt,
@@ -534,6 +756,8 @@ export class Engine {
   canSeeImage(r: Room, p: Player, id: string) {
     const v = this.view(r, p);
     return (
+      v.phraseGame?.images.includes(id) ||
+      v.phraseGame?.history.some((h) => h.images.includes(id)) ||
       v.ownTask?.inputImageId === id ||
       !!v.reveal?.chains.some((c) => c.turns.some((t) => t.imageId === id))
     );

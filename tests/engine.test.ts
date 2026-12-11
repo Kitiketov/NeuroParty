@@ -70,6 +70,7 @@ describe("Игровой движок", () => {
   it("Дубликат отправки, граница дедлайна, пропуск, восстановление", () => {
     const s = setup();
     try {
+      s.engine.connected(s.room, s.player, 1);
       s.cmd("start");
       const m = s.room.match!;
       const commandId = randomUUID();
@@ -248,6 +249,7 @@ describe("Игровой движок", () => {
   it("Дедлайн генерации не блокирует матч и не раскрывает отказанный текст", () => {
     const s = setup();
     try {
+      s.engine.connected(s.room, s.player, 1);
       s.cmd("start");
       for (const t of s.engine.current(s.room)) s.engine.submit(t, "Данные");
       s.engine.advance(s.room);
@@ -291,25 +293,73 @@ describe("Игровой движок", () => {
       s.engine.tick();
       expect(lobby.phase).toBe("CLOSED");
       expect(occupied.room.phase).toBe("LOBBY");
-      expect(finished.phase).toBe("FINISHED");
+      expect(s.engine.rooms.has(finished.code)).toBe(false);
       expect(s.room.phase).toBe("CLOSED");
       expect(pending).toMatchObject({
         status: "fallback",
         reason: "room_empty",
         running: false,
       });
-      expect(
-        s.store.load().find(({ id }) => id === s.room.id)?.closedReason,
-      ).toBe("room_empty");
-
-      s.engine.cleanup();
-      expect(s.engine.get(s.room.code).phase).toBe("CLOSED");
-      s.setTime(s.room.lastActivityAt + s.c.retentionMs + 1);
-      s.engine.cleanup();
+      expect(s.store.load().find(({ id }) => id === s.room.id)).toBeUndefined();
       expect(() => s.engine.get(s.room.code)).toThrow("Комната не найдена");
       expect(s.engine.get(occupied.room.code).phase).toBe("LOBBY");
     } finally {
       s.close();
     }
   });
+});
+
+it("Игроки по очереди объясняют разные фразы из актуальной базы", () => {
+  const s = setup(8, () => 0.99999);
+  try {
+    s.engine.connected(s.room, s.player, 1);
+    s.cmd("settings", {
+      gameMode: "phrases",
+      writeSeconds: 30,
+      modifierMode: "individual",
+    });
+    s.cmd("start");
+    const seen = new Set<string>(),
+      speakers = new Set<string>();
+    for (let i = 0; i < 8; i++) {
+      const m = s.room.match!,
+        speaker = s.room.players.find((p) => p.id === m.order[i])!,
+        other = s.room.players.find((p) => p !== speaker)!;
+      const phrase = s.engine.view(s.room, speaker).phraseGame!.phrase!;
+      expect(seen.has(phrase)).toBe(false);
+      seen.add(phrase);
+      speakers.add(speaker.id);
+      expect(s.engine.view(s.room, other).phraseGame!.phrase).toBeUndefined();
+      if (i === 1) expect(phrase).toBe("Новинка");
+      const b = {
+        roundId: m.roundId,
+        matchId: m.id,
+        prompt: phrase.toUpperCase(),
+      };
+      expect(() => s.cmd("submit", b, other)).toThrow();
+      expect(() => s.cmd("guess", b, speaker)).toThrow();
+      if (i === 0) s.room.phrasePool!.push("Новинка");
+      if (i === 2) {
+        s.setTime(m.deadlineAt);
+        s.engine.tick();
+      } else s.cmd("guess", b, other);
+    }
+    expect(speakers.size).toBe(8);
+    expect(s.room.phase).toBe("FINISHED");
+  } finally {
+    s.close();
+  }
+});
+import { matchesPhrase, parsePhrase } from "../server/phrases.js";
+it("Проверяет только явно перечисленные варианты", () => {
+  const phrase = "Бочка с | литэнерджи / Lit Energy / лит энерджи |";
+  for (const answer of [
+    "БОЧКА С ЛИТЭНЕРДЖИ",
+    "бочка с Lit Energy",
+    "бочка с лит энерджи",
+  ])
+    expect(matchesPhrase(phrase, answer)).toBe(true);
+  expect(matchesPhrase("Толстый бургер", "жирный бургер")).toBe(false);
+  expect(matchesPhrase("| A / B | и | C / D |", "B и D")).toBe(true);
+  expect(() => parsePhrase("| A / |")).toThrow();
 });

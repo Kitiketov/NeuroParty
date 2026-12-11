@@ -1,3 +1,6 @@
+import sharp from "sharp";
+import { randomBytes, randomUUID } from "node:crypto";
+import { parsePhrase, displayPhrase, normalizeAnswer } from "./phrases.js";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
@@ -12,17 +15,46 @@ import { JobQueue } from "./queue.js";
 import { providers } from "./ai.js";
 import { encodeChainGif } from "./chain-gif.js";
 import type { Config } from "./config.js";
-import { timers } from "../shared/types.js";
+import { timers, themes } from "../shared/types.js";
+const avatarInput = z
+  .string()
+  .max(100000)
+  .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/);
+async function normalizeAvatar(data?: string) {
+  if (!data) return undefined;
+  try {
+    const input = sharp(Buffer.from(data.split(",")[1], "base64"), {
+      limitInputPixels: 256 * 256,
+    });
+    const meta = await input.metadata();
+    if (
+      meta.format !== "png" ||
+      meta.width !== meta.height ||
+      (meta.pages ?? 1) !== 1
+    )
+      throw new Error();
+    const png = await input
+      .resize(32, 32, { kernel: "lanczos3" })
+      .png()
+      .toBuffer();
+    return "data:image/png;base64," + png.toString("base64");
+  } catch {
+    throw new GameError("Не удалось прочитать изображение аватара");
+  }
+}
 const identity = z.object({
+  avatarImage: avatarInput.optional(),
   nickname: z.string().trim().min(1).max(24),
   avatarId: z.number().int().min(0).max(7).default(0),
 });
 const command = z
   .object({
     type: z.enum([
+      "addBot",
       "settings",
       "start",
       "submit",
+      "guess",
       "next",
       "nextChain",
       "return",
@@ -36,7 +68,7 @@ const command = z
     prompt: z.string().max(600).optional(),
     writeSeconds: z.number().optional(),
     modifierMode: z.string().optional(),
-    gameMode: z.enum(["chaos", "classic"]).optional(),
+    gameMode: z.enum(["chaos", "classic", "phrases"]).optional(),
     chaosMax: z.number().int().min(25).max(100).multipleOf(5).optional(),
   })
   .strict();
@@ -50,6 +82,7 @@ export async function createApp(config: Config) {
   const allowed = (origin: string | undefined) =>
     !origin ||
     origin === config.origin ||
+    origin === "http://localhost:" + config.port ||
     (process.env.NODE_ENV !== "production" &&
       origin === "http://localhost:5173");
   app.addHook("onRequest", async (req, reply) => {
@@ -91,6 +124,291 @@ export async function createApp(config: Config) {
       .code(500)
       .send({ error: "Ошибка сервера. Попробуйте ещё раз." });
   });
+  const avatarProfiles = new Map<string, string>();
+  function rememberAvatar(
+    cookie: string | undefined,
+    image: string | undefined,
+    reply: import("fastify").FastifyReply,
+  ) {
+    if (!image) {
+      if (cookie) avatarProfiles.delete(cookie);
+      reply.clearCookie("ng_photo", { path: "/" });
+      return;
+    }
+    const key = cookie && avatarProfiles.has(cookie) ? cookie : randomUUID();
+    avatarProfiles.set(key, image);
+    reply.setCookie("ng_photo", key, {
+      path: "/",
+      httpOnly: true,
+      sameSite: "lax",
+      secure: config.cookieSecure,
+      maxAge: 365 * 86400,
+    });
+  }
+  app.post(
+    "/api/avatar-profile",
+    {
+      bodyLimit: 105000,
+      config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+    },
+    async (req, reply) => {
+      const data = z
+        .object({ avatarImage: avatarInput.nullable() })
+        .parse(req.body);
+      const image = await normalizeAvatar(data.avatarImage ?? undefined);
+      rememberAvatar(req.cookies.ng_photo, image, reply);
+      return { avatarImage: image };
+    },
+  );
+  let adminToken = randomBytes(32).toString("hex");
+  app.post(
+    "/api/admin/login",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      if (
+        z.object({ code: z.string() }).parse(req.body).code !==
+        (process.env.ADMIN_CODE || "NeuroParty")
+      )
+        throw new GameError("Неверный код администратора", 403);
+      reply.setCookie("ng_admin", adminToken, {
+        path: "/api/admin",
+        httpOnly: true,
+        sameSite: "strict",
+        secure: config.cookieSecure,
+      });
+      return { ok: true };
+    },
+  );
+  app.addHook("preHandler", async (req) => {
+    if (
+      req.url.startsWith("/api/admin/") &&
+      req.url.split("?")[0] !== "/api/admin/login" &&
+      req.cookies.ng_admin !== adminToken
+    )
+      throw new GameError("Введите код администратора", 403);
+  });
+  const adminRooms = () =>
+    [...engine.rooms.values()].map((r) => ({
+      code: r.code,
+      name: r.name,
+      phase: r.phase,
+      settings: r.settings,
+      phrases: r.phrasePool,
+      theme: r.theme || "original",
+      pausedAt: r.pausedAt,
+      serverNow: engine.now(),
+      round: r.match?.round,
+      roundId: r.match?.roundId,
+      matchId: r.match?.id,
+      deadlineAt:
+        r.phase === "GENERATING"
+          ? r.match?.generationDeadlineAt
+          : r.phase === "WRITING"
+            ? r.match?.deadlineAt
+            : undefined,
+      players: r.players
+        .filter((p) => !p.left)
+        .map((p) => ({
+          id: p.id,
+          name: p.nickname,
+          avatarImage: p.avatarImage,
+          bot: p.bot,
+          connected: engine.isConnected(p),
+          host: p.id === r.hostId,
+        })),
+    }));
+  app.get("/api/admin/rooms", async () => adminRooms());
+  app.get("/api/admin/dashboard", async () => ({
+    rooms: adminRooms(),
+    phrases: engine.globalPhrases,
+    demo: config.demo,
+  }));
+  app.post("/api/admin/reset", async () => {
+    avatarProfiles.clear();
+    engine.resetServer();
+    queue.pump();
+    adminToken = randomBytes(32).toString("hex");
+    return { ok: true };
+  });
+  app.post("/api/admin/:code/add-bot", async (req) => {
+    const room = engine.get((req.params as { code: string }).code);
+    engine.addBot(room);
+    engine.save(room);
+    return { ok: true };
+  });
+  const botSeat = (params: unknown) => {
+    const { code, id } = z
+      .object({ code: z.string(), id: z.string().uuid() })
+      .parse(params);
+    const room = engine.get(code),
+      bot = room.players.find((p) => p.id === id && p.bot && !p.left);
+    if (!config.demo || !bot) throw new GameError("Бот недоступен", 404);
+    return { room, bot };
+  };
+  app.post(
+    "/api/admin/:code/bots/:id/profile",
+    { bodyLimit: 105000 },
+    async (req) => {
+      botSeat(req.params);
+      const patch = z
+        .object({
+          nickname: identity.shape.nickname.optional(),
+          avatarImage: avatarInput.optional(),
+        })
+        .strict()
+        .refine((b) => b.nickname !== undefined || b.avatarImage !== undefined)
+        .parse(req.body);
+      const image = await normalizeAvatar(patch.avatarImage);
+      const { room, bot } = botSeat(req.params);
+      if (patch.nickname !== undefined) bot.nickname = patch.nickname;
+      if (image !== undefined) bot.avatarImage = image;
+      engine.save(room);
+      return { ok: true };
+    },
+  );
+  app.post("/api/admin/:code/bots/:id/view", async (req) => {
+    const { room, bot } = botSeat(req.params);
+    engine.botControlUntil.set(bot.id, engine.now() + 5000);
+    return engine.view(room, bot);
+  });
+  app.post("/api/admin/:code/bots/:id/play", async (req) => {
+    const { room, bot } = botSeat(req.params);
+    const b = command.parse(req.body);
+    if (b.type !== "submit" && b.type !== "guess")
+      throw new GameError("Доступны только игровые ходы", 403);
+    engine.command(room, bot, b.type, b);
+    queue.pump();
+    return engine.view(room, bot);
+  });
+  app.get("/api/admin/:code/bots/:id/image/:image", async (req, reply) => {
+    const { room, bot } = botSeat(req.params);
+    const { image } = z.object({ image: z.string().uuid() }).parse(req.params);
+    if (
+      !engine.canSeeImage(room, bot, image) ||
+      store.image(image)?.room_id !== room.id
+    )
+      throw new GameError("Изображение недоступно", 404);
+    return reply
+      .type("image/png")
+      .send(createReadStream(join(config.dataDir, "images", image + ".png")));
+  });
+  app.post("/api/admin/:code/action", async (req) => {
+    const room = engine.get((req.params as { code: string }).code);
+    const b = z
+      .discriminatedUnion("action", [
+        z.object({ action: z.literal("kick"), id: z.string().uuid() }),
+        z.object({ action: z.literal("theme"), theme: z.enum(themes) }),
+        z.object({
+          action: z.enum(["stop", "pause", "resume", "time"]),
+          roundId: z.string().uuid(),
+          seconds: z.number().int().min(1).max(600).optional(),
+        }),
+      ])
+      .parse(req.body);
+    const m = room.match;
+    if (b.action === "theme") room.theme = b.theme;
+    else if (b.action === "kick") {
+      const p = room.players.find((p) => p.id === b.id && !p.left);
+      if (!p) throw new GameError("Игрок уже покинул комнату", 409);
+      engine.command(room, p, "leave", { commandId: randomUUID() });
+    } else {
+      if (!m || m.roundId !== b.roundId)
+        throw new GameError("Раунд изменился", 409);
+      if (b.action === "stop") {
+        room.match = undefined;
+        room.pausedAt = undefined;
+        room.phase = "LOBBY";
+        room.players = room.players.filter((p) => !p.left);
+      } else if (
+        b.action === "pause" &&
+        room.pausedAt === undefined &&
+        ["WRITING", "GENERATING", "REVEAL"].includes(room.phase)
+      )
+        room.pausedAt = engine.now();
+      else if (b.action === "resume" && room.pausedAt !== undefined) {
+        const elapsed = engine.now() - room.pausedAt;
+        m.deadlineAt += elapsed;
+        if (m.generationDeadlineAt) m.generationDeadlineAt += elapsed;
+        room.pausedAt = undefined;
+        engine.advance(room);
+      } else if (
+        b.action === "time" &&
+        b.seconds &&
+        ["WRITING", "GENERATING"].includes(room.phase)
+      ) {
+        if (room.phase === "WRITING") m.deadlineAt += b.seconds * 1000;
+        else
+          m.generationDeadlineAt =
+            (m.generationDeadlineAt || engine.now()) + b.seconds * 1000;
+      } else throw new GameError("Действие недоступно на этом этапе", 409);
+    }
+    engine.save(room);
+    queue.pump();
+    return { ok: true };
+  });
+  app.post("/api/admin/:code/remove-phrase", async (req) => {
+    const code = (req.params as { code: string }).code;
+    const phrase = z.object({ phrase: z.string() }).parse(req.body).phrase;
+    const pools =
+      code === "global"
+        ? [
+            engine.globalPhrases,
+            ...[...engine.rooms.values()].map((r) => r.phrasePool!),
+          ]
+        : [engine.get(code).phrasePool!];
+    if (pools.some((pool) => pool.includes(phrase) && pool.length <= 8))
+      throw new GameError("Должно остаться минимум восемь фраз");
+    for (const pool of pools) {
+      const i = pool.indexOf(phrase);
+      if (i >= 0) pool.splice(i, 1);
+    }
+    for (const r of engine.rooms.values())
+      if (pools.includes(r.phrasePool!)) engine.save(r);
+    return { ok: true };
+  });
+  app.post("/api/admin/:code/phrase", async (req) => {
+    const code = (req.params as { code: string }).code;
+    const pool =
+      code === "global" ? engine.globalPhrases : engine.get(code).phrasePool!;
+    const phrase = z
+      .object({ phrase: z.string().trim().min(1).max(240) })
+      .parse(req.body).phrase;
+    try {
+      parsePhrase(phrase);
+    } catch (e) {
+      throw new GameError((e as Error).message);
+    }
+    const key = (value: string) => normalizeAnswer(displayPhrase(value));
+    if (pool.some((s) => key(s) === key(phrase)))
+      throw new GameError("Такая фраза уже есть");
+    pool.push(phrase);
+    for (const r of engine.rooms.values()) {
+      if (
+        code === "global" &&
+        !r.phrasePool!.some((s) => key(s) === key(phrase))
+      )
+        r.phrasePool!.push(phrase);
+      if (code === "global" || code === r.code) engine.save(r);
+    }
+    return adminRooms();
+  });
+  app.post("/api/admin/:code/settings", async (req) => {
+    const room = engine.get((req.params as { code: string }).code);
+    if (room.phase !== "LOBBY")
+      throw new GameError("Настройки доступны в лобби", 409);
+    const b = command.parse({
+      ...z.object({}).passthrough().parse(req.body),
+      type: "settings",
+      commandId: randomUUID(),
+    });
+    engine.command(
+      room,
+      room.players.find((p) => p.id === room.hostId)!,
+      "settings",
+      b,
+    );
+    return adminRooms();
+  });
   const cookieName = (code: string) => `ng_${code}`;
   const auth = (req: any) => {
     const r = engine.get(req.params.code);
@@ -108,13 +426,17 @@ export async function createApp(config: Config) {
     store.health();
     return { ok: true };
   });
-  app.get("/api/config", async () => ({
+  app.get("/api/config", async (req) => ({
+    avatarImage: avatarProfiles.get(req.cookies.ng_photo || ""),
     demo: config.demo,
     requiresInvite: !!config.createSecret,
   }));
   app.post(
     "/api/rooms",
-    { config: { rateLimit: { max: 8, timeWindow: "1 minute" } } },
+    {
+      bodyLimit: 105000,
+      config: { rateLimit: { max: 8, timeWindow: "1 minute" } },
+    },
     async (req, reply) => {
       const b = identity
         .extend({
@@ -126,7 +448,7 @@ export async function createApp(config: Config) {
                 timers.map((seconds) => z.literal(seconds)),
               ),
               modifierMode: z.enum(["individual", "shared"]),
-              gameMode: z.enum(["chaos", "classic"]),
+              gameMode: z.enum(["chaos", "classic", "phrases"]),
               chaosMax: z.number().int().min(25).max(100).multipleOf(5),
             })
             .strict()
@@ -135,25 +457,55 @@ export async function createApp(config: Config) {
         .parse(req.body);
       if (config.createSecret && hash(b.invite) !== hash(config.createSecret))
         throw new GameError("Неверный секрет создания комнаты", 403);
-      const result = engine.create(b.nickname, b.avatarId, b.name, b.settings);
+      const result = engine.create(
+        b.nickname,
+        b.avatarId,
+        b.name,
+        b.settings,
+        b.avatarImage
+          ? await normalizeAvatar(b.avatarImage)
+          : avatarProfiles.get(req.cookies.ng_photo || ""),
+      );
       setSession(reply, result.room.code, result.token);
       return engine.view(result.room, result.player);
     },
   );
   app.post(
     "/api/rooms/:code/join",
-    { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
+    {
+      bodyLimit: 105000,
+      config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+    },
     async (req, reply) => {
       const b = identity.parse(req.body),
+        avatarImage = b.avatarImage
+          ? await normalizeAvatar(b.avatarImage)
+          : avatarProfiles.get(req.cookies.ng_photo || ""),
         r = engine.get((req.params as any).code);
       const result = engine.join(
         r,
         b.nickname,
         b.avatarId,
         req.cookies[cookieName(r.code)],
+        avatarImage,
       );
       setSession(reply, r.code, result.token);
       return engine.view(r, result.player);
+    },
+  );
+  app.post(
+    "/api/rooms/:code/avatar",
+    { bodyLimit: 105000 },
+    async (req, reply) => {
+      auth(req);
+      const image = await normalizeAvatar(
+        z.object({ avatarImage: avatarInput }).parse(req.body).avatarImage,
+      );
+      const { r, p } = auth(req);
+      rememberAvatar(req.cookies.ng_photo, image, reply);
+      p.avatarImage = image;
+      engine.save(r);
+      return engine.view(r, p);
     },
   );
   app.get("/api/rooms/:code/state", async (req) => {
@@ -233,6 +585,7 @@ export async function createApp(config: Config) {
     cors: {
       origin: [
         config.origin,
+        "http://localhost:" + config.port,
         ...(process.env.NODE_ENV !== "production"
           ? ["http://localhost:5173"]
           : []),
@@ -261,7 +614,7 @@ export async function createApp(config: Config) {
     engine.connected(r, p, 1);
     socket.emit("state:update", engine.view(r, p));
     socket.on("disconnect", () => {
-      if (engine.rooms.has(r.code)) engine.connected(r, p, -1);
+      if (engine.rooms.has(r.code) && !p.left) engine.connected(r, p, -1);
     });
   });
   engine.onChange = (r) => {
@@ -270,8 +623,13 @@ export async function createApp(config: Config) {
         const p = r.players.find(
           (p) => p.id === socket.data.playerId && !p.left,
         );
-        if (p) socket.emit("state:update", engine.view(r, p));
-        else socket.disconnect(true);
+        if (!engine.rooms.has(r.code) || !p) {
+          socket.emit(
+            "room:removed",
+            p ? "Комната удалена" : "Вы покинули комнату",
+          );
+          socket.disconnect(true);
+        } else socket.emit("state:update", engine.view(r, p));
       }
   };
   const publicDir = resolve("dist/public");

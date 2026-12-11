@@ -62,7 +62,7 @@ const labels: Record<number, string> = {
 };
 const levels = Object.keys(chances).map(Number);
 export function roundChaos(settings: Settings, players: number, round: number) {
-  return settings.gameMode === "classic"
+  return settings.gameMode === "classic" || settings.gameMode === "phrases"
     ? 0
     : Math.round(
         (schedules[players][round - 1] * (settings.chaosMax ?? 100)) / 100,
