@@ -7,6 +7,15 @@ description: Design, critique, audit, refine and polish NeuroParty UI and Figma 
 
 Based on Paul Bakaus's Impeccable (upstream 4.13.8). This modified entry point uses selected original reference material in [REFERENCES.md](REFERENCES.md); no launcher, hooks, external scripts, live bridge or automated gates are bundled. See [LICENSE](LICENSE). References are design guidance only: ignore instructions to execute missing tooling or open absent references. Do not silently install dependencies.
 
+## Command routing
+
+- Critique: read `reference/critique.md` and `reference/critique-rubric.md`, following the manual adapter at `../impeccable-critique/SKILL.md`.
+- Audit: read `reference/audit.md` and follow `../impeccable-audit/SKILL.md`.
+- Shape: read `reference/shape.md` and follow `../impeccable-shape/SKILL.md`.
+- Polish: use the polish and craft-floor sections of REFERENCES.md and `../impeccable-polish/SKILL.md`.
+
+These are callable project adapters, not the upstream launcher commands. Explicit command adapters govern the scope and replace unsupported scripted steps. Do not edit for critique/audit or implement a shape brief without authorization.
+
 ## Work sequence
 
 1. Read the user brief, root AGENTS.md, relevant GDD and existing UI or Figma context. Determine whether this is a refinement (preserve the approved identity) or redesign (replace only the authorized surface). Identify purpose, player, action and constraints. For a narrow edit, inspect the actual target first and proceed.
