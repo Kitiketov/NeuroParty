@@ -1033,6 +1033,7 @@
     linear-gradient(90deg, #3c2355, #5b294d);
 }
 .game-shell .room-chaos-scale input {
+  --chaos-fill: 0%;
   --chaos-gradient:
     repeating-linear-gradient(125deg, transparent 0 64px, #4d184c30 64px 72px),
     linear-gradient(90deg, #ffcf78, #ffa25f 33%, #ff7794 66%, #f16dc6);

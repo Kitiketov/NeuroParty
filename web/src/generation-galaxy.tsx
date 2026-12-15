@@ -114,18 +114,18 @@ export const GenerationGalaxy = memo(function GenerationGalaxy({
           d="M0 -1 Q.12 -.12 1 0 Q.12 .12 0 1 Q-.12 .12 -1 0 Q-.12 -.12 0 -1Z"
         />
         <radialGradient id={id("disk-light")}>
-          <stop stopColor="#b88ef4" stopOpacity=".19" />
+          <stop offset="0" stopColor="#b88ef4" stopOpacity=".19" />
           <stop offset=".40" stopColor="#9250d5" stopOpacity=".13" />
           <stop offset=".72" stopColor="#8050c8" stopOpacity=".075" />
           <stop offset="1" stopColor="#8050c8" stopOpacity="0" />
         </radialGradient>
         <radialGradient id={id("core-light")}>
-          <stop stopColor="#ffe3a2" stopOpacity=".23" />
+          <stop offset="0" stopColor="#ffe3a2" stopOpacity=".23" />
           <stop offset=".35" stopColor="#c6a1fb" stopOpacity=".17" />
           <stop offset="1" stopColor="#9250d5" stopOpacity="0" />
         </radialGradient>
         <radialGradient id={id("dust-light")}>
-          <stop stopColor="#b88ef4" stopOpacity=".22" />
+          <stop offset="0" stopColor="#b88ef4" stopOpacity=".22" />
           <stop offset=".40" stopColor="#a77be3" stopOpacity=".10" />
           <stop offset="1" stopColor="#9250d5" stopOpacity="0" />
         </radialGradient>

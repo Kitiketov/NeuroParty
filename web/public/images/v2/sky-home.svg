@@ -17,19 +17,19 @@
 </g>
 <defs>
 <linearGradient id="paint0_linear_0_210" x1="180" y1="838" x2="180" y2="970.188" gradientUnits="userSpaceOnUse">
-<stop stop-color="#50337D"/>
+<stop offset="0" stop-color="#50337D"/>
 <stop offset="1" stop-color="#291B4E"/>
 </linearGradient>
 <linearGradient id="paint1_linear_0_210" x1="102.5" y1="877" x2="102.5" y2="984.36" gradientUnits="userSpaceOnUse">
-<stop stop-color="#69429B"/>
+<stop offset="0" stop-color="#69429B"/>
 <stop offset="1" stop-color="#35215C"/>
 </linearGradient>
 <linearGradient id="paint2_linear_0_210" x1="1275" y1="797" x2="1275" y2="962.813" gradientUnits="userSpaceOnUse">
-<stop stop-color="#4B326F"/>
+<stop offset="0" stop-color="#4B326F"/>
 <stop offset="1" stop-color="#281A47"/>
 </linearGradient>
 <linearGradient id="paint3_linear_0_210" x1="1312.5" y1="850" x2="1312.5" y2="962.868" gradientUnits="userSpaceOnUse">
-<stop stop-color="#613B91"/>
+<stop offset="0" stop-color="#613B91"/>
 <stop offset="1" stop-color="#352257"/>
 </linearGradient>
 <clipPath id="clip0_0_210">

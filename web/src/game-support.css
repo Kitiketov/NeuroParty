@@ -190,6 +190,7 @@
   margin-top: 10px;
 }
 .hold-button {
+  --hold: 0ms;
   position: relative;
   isolation: isolate;
   overflow: hidden;
