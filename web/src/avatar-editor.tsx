@@ -1,3 +1,4 @@
+import { GameButton, GameNotice } from "./game-ui.js";
 import { useEffect, useRef, useState } from "react";
 
 type Crop = { x: number; y: number; zoom: number };
@@ -102,7 +103,7 @@ export function AvatarEditor({
           }}
         />
       </label>
-      {error && <p role="alert">{error}</p>}
+      {error && <GameNotice alert>{error}</GameNotice>}
       {image && (
         <>
           <p>
@@ -110,6 +111,7 @@ export function AvatarEditor({
             стрелки.
           </p>
           <canvas
+            className="avatar-crop-preview"
             ref={preview}
             width={240}
             height={240}
@@ -179,8 +181,8 @@ export function AvatarEditor({
               });
             }}
           />
-          <label>
-            Масштаб{" "}
+          <label className="avatar-zoom">
+            Масштаб
             <input
               type="range"
               min="1"
@@ -192,22 +194,23 @@ export function AvatarEditor({
               }
             />
           </label>
-          <button
-            type="button"
-            className="secondary"
-            disabled={busy}
-            onClick={() => void save()}
-          >
-            Применить фото
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={busy}
-            onClick={() => setImage(undefined)}
-          >
-            Отмена
-          </button>
+          <div className="avatar-crop-actions">
+            <GameButton
+              type="button"
+              disabled={busy}
+              onClick={() => void save()}
+              tone="primary"
+            >
+              Применить фото
+            </GameButton>
+            <GameButton
+              type="button"
+              disabled={busy}
+              onClick={() => setImage(undefined)}
+            >
+              Отмена
+            </GameButton>
+          </div>
         </>
       )}
     </div>

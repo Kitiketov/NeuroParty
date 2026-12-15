@@ -12,7 +12,6 @@
 }
 body {
   margin: 0;
-  min-width: 320px;
   min-height: 100vh;
   background:
     radial-gradient(ellipse at 45% 5%, #49247c88, transparent 55%),
@@ -2397,15 +2396,6 @@ body {
   }
 }
 
-.admin-panel,.phrase-panel {padding:clamp(16px,3vw,36px); align-self:start;}
-.admin-panel nav,.admin-panel form,.phrase-panel form,.phrase-images {display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:16px 0;}
-.phrase-images img {width:min(230px,100%);border-radius:16px;}
-.admin-panel li {margin:6px 0;}
-.admin-actions { display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; }
-.admin-panel nav button[aria-pressed=true] {outline:2px solid currentColor}
-.hold-button { position:relative; isolation:isolate; overflow:hidden; touch-action:none; user-select:none; }
-.hold-button::before { content:""; position:absolute; inset:0; transform:scaleX(0); transform-origin:left; background:#956ee3; z-index:-1; }
-.hold-button.holding::before { transform:scaleX(1); transition:transform var(--hold) linear; }
 body:has([data-room-theme=ocean]) { --room-bg:#063951; --room-panel:#104963; --room-button:#167ca1; }
 body:has([data-room-theme=sunset]) { --room-bg:#551f32; --room-panel:#62303d; --room-button:#b75138; }
 body:has([data-room-theme=mint]) { --room-bg:#123c33; --room-panel:#214f45; --room-button:#207e69; }
@@ -2413,12 +2403,7 @@ body:has([data-room-theme]:not([data-room-theme=original])) { background:var(--r
 [data-room-theme]:not([data-room-theme=original]) .panel { background:var(--room-panel); }
 [data-room-theme]:not([data-room-theme=original]) .primary { background:var(--room-button); }
 .custom-avatar {width:32px;height:32px;border-radius:50%;vertical-align:middle;object-fit:cover;}
-.avatar-editor {display:grid;gap:.65rem;margin:.75rem 0;min-width:0;}
-.avatar-editor input {max-width:100%;}
-.avatar-editor canvas {display:block;width:min(100%,240px);height:auto;touch-action:none;cursor:grab;border-radius:50%;outline:1px solid #aa91c9;background:#291e3c;}
-.avatar-editor canvas:active {cursor:grabbing;}
 .room-avatar-editor summary {cursor:pointer;}
 
 .avatar.photo-avatar {display:block;object-fit:cover;border:0;border-radius:50%;background:transparent;padding:0;}
-.admin-room-row {display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.5rem 0;}
 .player-status .room-icon {width:20px;height:20px;color:#dcafff;}

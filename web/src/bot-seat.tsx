@@ -1,3 +1,4 @@
+import { GameButton, GameNotice, TextField } from "./game-ui.js";
 import { useEffect, useState } from "react";
 import type { State } from "../../shared/types.js";
 import { commandId } from "./command-id.js";
@@ -47,15 +48,13 @@ export function BotSeat({
   const images =
     game?.images || (task?.inputImageId ? [task.inputImageId] : []);
   return (
-    <section className="panel phrase-panel">
-      <button className="secondary" onClick={close}>
-        Закончить управление ботом
-      </button>
+    <section className="game-panel bot-seat">
+      <GameButton onClick={close}>Закончить управление ботом</GameButton>
       <h3>
         {view?.players.find((p) => p.id === id)?.nickname ||
           "Подключение к боту…"}
       </h3>
-      {error && <p role="alert">{error}</p>}
+      {error && <GameNotice alert>{error}</GameNotice>}
       {view && (
         <>
           {view.phase === "LOBBY" ? (
@@ -93,6 +92,7 @@ export function BotSeat({
                 <p>Промпт принят: {task.ownSubmittedPrompt}</p>
               ) : (
                 <form
+                  className="game-support-form"
                   key={view.roundId}
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -120,23 +120,28 @@ export function BotSeat({
                     }
                   }}
                 >
-                  <label>
-                    {guess
-                      ? "Догадка бота"
-                      : task?.inputImageId
-                        ? "Опишите картинку"
-                        : "Промпт бота"}{" "}
-                    <input required name="prompt" maxLength={300} />
-                  </label>
-                  <button
-                    className="primary"
+                  <TextField
+                    label={
+                      guess
+                        ? "Догадка бота"
+                        : task?.inputImageId
+                          ? "Опишите картинку"
+                          : "Промпт бота"
+                    }
+                    required
+                    name="prompt"
+                    maxLength={300}
+                  />
+                  <GameButton
+                    tone="primary"
+                    type="submit"
                     disabled={
                       busy ||
                       (!!game && !guess && (game.pending || images.length >= 4))
                     }
                   >
                     {guess ? "Угадать" : "Отправить промпт"}
-                  </button>
+                  </GameButton>
                 </form>
               )}
             </>

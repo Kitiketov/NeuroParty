@@ -1,41 +1,37 @@
 import { useState, type CSSProperties } from "react";
 import { timers, type Settings } from "../../shared/types.js";
+import { GameIcon } from "./game-ui.js";
 
 export type RoomOptions = Required<Settings>;
 
 const modes = [
   {
     value: "phrases",
-    icon: "💬",
     title: "Объясни фразу",
-    text: "Один игрок объясняет секретную фразу картинками, остальные угадывают. Каждый объясняет один раз.",
+    text: "Один объясняет фразу картинками, остальные угадывают.",
   },
   {
     value: "chaos",
-    icon: "⚡",
     title: "Нейрохаос",
-    text: "Модификаторы меняют промпты. Хаос растёт с каждым раундом.",
+    text: "Промпты меняются. С каждым раундом хаос растёт.",
   },
   {
     value: "classic",
-    icon: "✦",
     title: "Обычный",
-    text: "Испорченный телефон с нейросетью без модификаторов.",
+    text: "Передавайте картинки по цепочке без модификаторов.",
   },
 ] as const;
 
 const modifiers = [
   {
     value: "individual",
-    icon: "🎲",
     title: "У каждого свой",
-    text: "Модификатор выбирается отдельно для каждого игрока.",
+    text: "У игроков могут быть разные эффекты.",
   },
   {
     value: "shared",
-    icon: "♟",
     title: "Один на всех",
-    text: "У всех игроков в раунде один модификатор.",
+    text: "В раунде у всех один эффект.",
   },
 ] as const;
 
@@ -47,13 +43,17 @@ function ChoiceCards<T extends string>({
 }: {
   name: string;
   value: T;
-  choices: readonly { value: T; icon: string; title: string; text: string }[];
+  choices: readonly { value: T; title: string; text: string }[];
   onChange: (value: T) => void;
 }) {
   return (
     <div className="room-choice-grid">
       {choices.map((choice) => (
-        <label className="room-choice" key={choice.value}>
+        <label
+          className="room-choice"
+          key={choice.value}
+          data-choice={choice.value}
+        >
           <input
             className="sr-only"
             type="radio"
@@ -63,12 +63,11 @@ function ChoiceCards<T extends string>({
             onChange={() => onChange(choice.value)}
           />
           <span className="room-choice-title">
-            <span aria-hidden="true">{choice.icon}</span> {choice.title}
+            {choice.value === "chaos" && <GameIcon name="wand" />}{" "}
+            {choice.title}
           </span>
           <span className="room-choice-copy">{choice.text}</span>
-          <span className="room-choice-mark" aria-hidden="true">
-            {choice.value === value ? "✓" : ""}
-          </span>
+          <span className="room-choice-mark" aria-hidden="true" />
         </label>
       ))}
     </div>
@@ -99,9 +98,7 @@ export function RoomOptionsPanel({
       aria-label="Настройки комнаты"
     >
       <fieldset>
-        <legend>
-          <span aria-hidden="true">🎮</span> Режим игры
-        </legend>
+        <legend>Режим игры</legend>
         <ChoiceCards
           name="gameMode"
           value={value.gameMode}
@@ -110,13 +107,8 @@ export function RoomOptionsPanel({
         />
       </fieldset>
       <div className="room-options-parameters">
-        <h3>
-          <span aria-hidden="true">⚙</span> Параметры игры
-        </h3>
         <fieldset className="room-timer">
-          <legend>
-            <span aria-hidden="true">◷</span> Время на промпт
-          </legend>
+          <legend>Время на промпт</legend>
           <div className="room-time-options">
             {timers.map((seconds) => (
               <label key={seconds}>
@@ -135,9 +127,7 @@ export function RoomOptionsPanel({
         {value.gameMode === "chaos" && (
           <>
             <fieldset className="room-modifier-options">
-              <legend>
-                <span aria-hidden="true">◈</span> Модификаторы
-              </legend>
+              <legend>Модификаторы</legend>
               <ChoiceCards
                 name="modifierMode"
                 value={value.modifierMode}
@@ -148,9 +138,19 @@ export function RoomOptionsPanel({
               />
             </fieldset>
             <div className="room-chaos-options">
-              <label htmlFor="chaos-max">
-                <span aria-hidden="true">🧠</span> Уровень нейрохаоса
-              </label>
+              <div className="room-chaos-heading">
+                <span className="room-chaos-symbol">
+                  <GameIcon name="flame" />
+                </span>
+                <div>
+                  <label htmlFor="chaos-max">Уровень нейрохаоса</label>
+                  <p id="chaos-max-help">
+                    К последнему раунду. Чем выше уровень, тем сильнее и чаще
+                    меняются промпты.
+                  </p>
+                </div>
+                <output htmlFor="chaos-max">{chaos}%</output>
+              </div>
               <div className="room-chaos-scale">
                 <input
                   id="chaos-max"
@@ -172,7 +172,6 @@ export function RoomOptionsPanel({
                   onKeyUp={commitChaos}
                   onBlur={commitChaos}
                 />
-                <output htmlFor="chaos-max">{chaos}%</output>
               </div>
               <div className="room-chaos-labels" aria-hidden="true">
                 <span>Мягкий хаос</span>
@@ -180,10 +179,6 @@ export function RoomOptionsPanel({
                 <span>Буга-буга</span>
                 <span>Алё-люну!</span>
               </div>
-              <p id="chaos-max-help">
-                Это уровень к последнему раунду. Чем он выше, тем чаще и сильнее
-                меняются промпты.
-              </p>
             </div>
           </>
         )}

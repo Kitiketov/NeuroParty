@@ -1,3 +1,4 @@
+import { GameButton, GameNotice, TextField } from "./game-ui.js";
 import { AvatarEditor } from "./avatar-editor.js";
 import { BotSeat } from "./bot-seat.js";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
@@ -81,9 +82,9 @@ function HoldButton({
     }, ms);
   };
   return (
-    <button
+    <GameButton
       type="button"
-      className={"secondary hold-button " + (held ? "holding" : "")}
+      className={held ? "hold-button holding" : "hold-button"}
       style={{ "--hold": ms + "ms" } as CSSProperties}
       disabled={disabled}
       onPointerDown={(e) => {
@@ -108,7 +109,7 @@ function HoldButton({
       <span>
         {children} · {ms / 1000} с
       </span>
-    </button>
+    </GameButton>
   );
 }
 export function AdminPanel({
@@ -171,8 +172,7 @@ export function AdminPanel({
   const room = data?.rooms.find((r) => r.code === selected);
   const pool = selected === "global" ? data?.phrases : room?.phrases;
   const addBotButton = (target: RoomInfo) => (
-    <button
-      className="secondary"
+    <GameButton
       disabled={busy || target.players.length >= 8}
       aria-label={"Добавить бота в комнату " + target.name + " " + target.code}
       onClick={() =>
@@ -183,7 +183,7 @@ export function AdminPanel({
       }
     >
       Добавить бота · {target.players.length}/8
-    </button>
+    </GameButton>
   );
   const action = (body: Record<string, unknown>) =>
     void run(async () => {
@@ -194,14 +194,15 @@ export function AdminPanel({
       await refresh();
     });
   return (
-    <section className="panel admin-panel">
-      <button className="secondary" onClick={close}>
+    <section className="game-panel admin-panel" data-login={!data}>
+      <GameButton onClick={close}>
         {currentRoom ? "Вернуться в комнату" : "В главное лобби"}
-      </button>
-      <h1>Управление сервером</h1>
-      {error && <p role="alert">{error}</p>}
+      </GameButton>
+      <h1>{data ? "Управление сервером" : "Вход администратора"}</h1>
+      {error && <GameNotice alert>{error}</GameNotice>}
       {!data ? (
         <form
+          className="game-support-form"
           onSubmit={(e) => {
             e.preventDefault();
             void run(async () => {
@@ -211,28 +212,25 @@ export function AdminPanel({
             });
           }}
         >
-          <label>
-            Код администратора{" "}
-            <input
-              type="password"
-              required
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-            />
-          </label>
-          <button className="primary" disabled={busy}>
+          <TextField
+            label="Код администратора"
+            type="password"
+            required
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+          />
+          <GameButton disabled={busy} tone="primary" type="submit">
             Войти
-          </button>
+          </GameButton>
         </form>
       ) : (
         <>
-          <nav>
+          <nav aria-label="Комнаты сервера">
             {[{ code: "global", name: "Все комнаты" }, ...data.rooms].map(
               (r) => (
-                <button
+                <GameButton
                   key={r.code}
                   aria-pressed={selected === r.code}
-                  className="secondary"
                   onClick={() => {
                     select(r.code);
                     setBotId("");
@@ -242,14 +240,14 @@ export function AdminPanel({
                 >
                   {r.name}
                   {r.code !== "global" && " · " + r.code}
-                </button>
+                </GameButton>
               ),
             )}
           </nav>
           {selected === "global" &&
             data.demo &&
             data.rooms.some((r) => r.phase === "LOBBY") && (
-              <section>
+              <section className="admin-section">
                 <h2>Комнаты в лобби</h2>
                 {data.rooms
                   .filter((r) => r.phase === "LOBBY")
@@ -284,8 +282,8 @@ export function AdminPanel({
                     " с"}
               </p>
               <div className="admin-actions">
-                <label>
-                  Тема комнаты{" "}
+                <label className="game-field">
+                  <span>Тема комнаты</span>
                   <select
                     value={room.theme}
                     onChange={(e) =>
@@ -301,38 +299,33 @@ export function AdminPanel({
                 </label>
                 {room.roundId && room.phase !== "CLOSED" && (
                   <>
-                    <button
+                    <GameButton
                       disabled={busy || room.phase === "FINISHED"}
-                      className="secondary"
                       onClick={() =>
                         action({ action: room.pausedAt ? "resume" : "pause" })
                       }
                     >
                       {room.pausedAt ? "Продолжить" : "Пауза"}
-                    </button>
-                    <button
-                      className="secondary"
+                    </GameButton>
+                    <GameButton
                       disabled={busy}
                       onClick={() => action({ action: "stop" })}
                     >
                       Остановить и вернуть в лобби
-                    </button>
+                    </GameButton>
                   </>
                 )}
                 {room.deadlineAt && (
                   <>
-                    <label>
-                      Секунды{" "}
-                      <input
-                        type="number"
-                        min={1}
-                        max={600}
-                        value={seconds}
-                        onChange={(e) => setSeconds(Number(e.target.value))}
-                      />
-                    </label>
-                    <button
-                      className="secondary"
+                    <TextField
+                      label="Секунды"
+                      type="number"
+                      min={1}
+                      max={600}
+                      value={seconds}
+                      onChange={(e) => setSeconds(Number(e.target.value))}
+                    />
+                    <GameButton
                       disabled={
                         busy ||
                         !Number.isInteger(seconds) ||
@@ -342,7 +335,7 @@ export function AdminPanel({
                       onClick={() => action({ action: "time", seconds })}
                     >
                       Добавить время
-                    </button>
+                    </GameButton>
                   </>
                 )}
               </div>
@@ -358,12 +351,14 @@ export function AdminPanel({
                     close={() => setBotId("")}
                   />
                 )}
-              <ul>
+              <ul className="admin-players">
                 {room.players.map((p) => (
                   <li key={p.id}>
                     {p.avatarImage && (
                       <img
-                        className="custom-avatar"
+                        className="game-avatar game-avatar-photo"
+                        width={32}
+                        height={32}
                         src={p.avatarImage}
                         alt=""
                       />
@@ -376,17 +371,15 @@ export function AdminPanel({
                         : "не в сети"}{" "}
                     {p.host && "· ведущий"}{" "}
                     {data.demo && p.bot && (
-                      <button
-                        className="secondary"
-                        onClick={() => setBotId(p.id)}
-                      >
+                      <GameButton onClick={() => setBotId(p.id)}>
                         Играть за бота
-                      </button>
+                      </GameButton>
                     )}
                     {data.demo && p.bot && (
                       <details>
                         <summary>Изменить профиль бота</summary>
                         <form
+                          className="game-support-form"
                           onSubmit={(e) => {
                             e.preventDefault();
                             const nickname = (
@@ -407,18 +400,16 @@ export function AdminPanel({
                             });
                           }}
                         >
-                          <label>
-                            Ник бота{" "}
-                            <input
-                              name="nickname"
-                              required
-                              maxLength={24}
-                              defaultValue={p.name}
-                            />
-                          </label>
-                          <button className="secondary" disabled={busy}>
+                          <TextField
+                            label="Ник бота"
+                            name="nickname"
+                            required
+                            maxLength={24}
+                            defaultValue={p.name}
+                          />
+                          <GameButton disabled={busy} type="submit">
                             Сохранить ник
-                          </button>
+                          </GameButton>
                         </form>
                         <AvatarEditor
                           onSave={async (avatarImage) => {
@@ -435,13 +426,13 @@ export function AdminPanel({
                         />
                       </details>
                     )}
-                    <button
-                      className="secondary"
+                    <GameButton
                       disabled={busy}
+                      className="game-danger-button"
                       onClick={() => action({ action: "kick", id: p.id })}
                     >
                       Исключить
-                    </button>
+                    </GameButton>
                   </li>
                 ))}
               </ul>
@@ -460,11 +451,11 @@ export function AdminPanel({
           {pool && (
             <>
               <h2>{room ? "Фразы комнаты" : "Глобальные фразы"}</h2>
-              <ul>
+              <ul className="admin-phrases">
                 {pool.map((s) => (
                   <li key={s}>
-                    {s}{" "}
-                    <button
+                    <span>{s}</span>
+                    <GameButton
                       type="button"
                       aria-label={"Удалить фразу " + s}
                       disabled={
@@ -476,7 +467,7 @@ export function AdminPanel({
                               r.phrases.includes(s) && r.phrases.length <= 8,
                           ))
                       }
-                      className="secondary"
+                      className="game-danger-button"
                       onClick={() =>
                         void run(async () => {
                           await api("/admin/" + selected + "/remove-phrase", {
@@ -487,19 +478,17 @@ export function AdminPanel({
                       }
                     >
                       ×
-                    </button>
+                    </GameButton>
                   </li>
                 ))}
               </ul>
-              <label>
-                Новая фраза{" "}
-                <input
-                  maxLength={240}
-                  value={phrase}
-                  onChange={(e) => setPhrase(e.target.value)}
-                  placeholder="Бочка с | литэнерджи / Lit Energy |"
-                />
-              </label>
+              <TextField
+                label="Новая фраза"
+                maxLength={240}
+                value={phrase}
+                onChange={(e) => setPhrase(e.target.value)}
+                placeholder="Бочка с | литэнерджи / Lit Energy |"
+              />
               <HoldButton
                 key={selected}
                 ms={1000}
