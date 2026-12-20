@@ -13,5 +13,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 15s
     init: true
+    healthcheck:
+      timeout: 10s
 volumes:
   game-data:

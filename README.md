@@ -25,7 +25,7 @@ docker compose down
 
 ## Деплой на Linux-сервер
 
-GitHub Actions запускает тесты и сборку для pull request и коммитов в `master`. После успешных проверок коммит из `master` разворачивается по SSH. Запустить тот же процесс вручную можно в **Actions → CI and deploy → Run workflow**, выбрав `master`. Workflow ждёт, пока контейнер пройдёт проверку `/health`.
+GitHub Actions автоматически запускает тесты и сборку для pull request и коммитов в `master`. Для деплоя откройте **Actions → CI and deploy → Run workflow** и выберите ветку `master`. При ручном запуске workflow выполняет проверки, собирает Docker-образ, передаёт его на сервер по SSH и ждёт, пока контейнер пройдёт проверку `/health`.
 
 ### Сервер
 
