@@ -2,7 +2,7 @@ services:
   app:
     build: .
     ports:
-      - "${PORT:-3000}:3000"
+      - "${BIND_ADDRESS:+${BIND_ADDRESS}:}${PORT:-3000}:3000"
     env_file: .env
     environment:
       DATA_DIR: /data

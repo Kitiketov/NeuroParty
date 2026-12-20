@@ -2,7 +2,7 @@
 
 ## Product context
 
-NeuroParty / НейроГартик is a Russian-language browser party game for 3–8 friends, built with React, TypeScript, Fastify and Socket.IO. Read relevant sections of `GDD.md`, `ADR.md` and `IMPLEMENTATION.md` before changing UI behavior; inspect `web/src/` and the existing visual reference `ui-reference.png`. Read `DESIGN.md` if it is added later. The approved user brief, Figma reference and existing visual identity take precedence over generic design advice.
+NeuroParty / НейроГартик is a Russian-language browser party game for 3–8 friends, built with React, TypeScript, Fastify and Socket.IO. Read relevant sections of `docs/GDD.md`, `docs/ADR.md` and `docs/IMPLEMENTATION.md` before changing UI behavior; inspect `web/src/` and the existing visual reference `ui-reference.png`. Read `docs/DESIGN.md` if it is added later. The approved user brief, Figma reference and existing visual identity take precedence over generic design advice.
 
 ## Design skills
 
