@@ -23,7 +23,7 @@ export type Turn = {
   modifierOutcome: "none" | "pending" | "applied" | "not_applied";
   status:
     "waiting" | "pending" | "success" | "fallback" | "skipped" | "rejected";
-  stage: "text" | "image" | "done";
+  stage: "text" | "image" | "manual" | "done";
   running?: boolean;
   attempts: number;
   nextAttemptAt?: number;
@@ -48,6 +48,7 @@ export type Match = {
   roundId: string;
   deadlineAt: number;
   generationDeadlineAt?: number;
+  manualWindow?: boolean;
   turns: Turn[];
   revealChain: number;
   revealStep: number;

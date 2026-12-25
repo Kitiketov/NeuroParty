@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { resolve } from "node:path";
+import type { ProviderKind } from "../shared/generation.js";
 const number = (key: string, fallback: number, min = 1, max = 1_000_000) => {
   const n = Number(process.env[key] || fallback);
   if (!Number.isInteger(n) || n < min || n > max)
@@ -8,8 +9,10 @@ const number = (key: string, fallback: number, min = 1, max = 1_000_000) => {
 };
 export function readConfig() {
   const demo = process.env.DEMO_MODE === "true";
-  const imageProvider = process.env.IMAGE_PROVIDER || "mock",
-    textProvider = process.env.TEXT_PROVIDER || "mock";
+  const live = process.env.DEMO_MODE === "false";
+  const imageProvider =
+      process.env.IMAGE_PROVIDER || (live ? "tokvian" : "mock"),
+    textProvider = process.env.TEXT_PROVIDER || (live ? "groq" : "mock");
   if (
     !["mock", "tokvian", "openai"].includes(imageProvider) ||
     !["mock", "openai", "groq"].includes(textProvider)
@@ -25,10 +28,6 @@ export function readConfig() {
       process.env.IMAGE_API_KEY || process.env.TOKVIAN_API_KEY || "",
     textKey = process.env.TEXT_API_KEY || process.env.GROQ_API_KEY || "";
   const textModel = process.env.TEXT_MODEL || "openai/gpt-oss-120b";
-  if (imageProvider !== "mock" && !imageKey)
-    throw new Error("Set TOKVIAN_API_KEY or IMAGE_API_KEY");
-  if (textProvider !== "mock" && (!textKey || !textModel))
-    throw new Error("Set GROQ_API_KEY (or TEXT_API_KEY) and TEXT_MODEL");
   const origin = process.env.PUBLIC_ORIGIN || "http://localhost:3000";
   new URL(origin);
   const imageBase = process.env.IMAGE_BASE_URL || "https://tokvian.ru/v1",
@@ -38,8 +37,8 @@ export function readConfig() {
       throw new Error("AI endpoints must use HTTPS");
   return {
     demo,
-    imageProvider,
-    textProvider,
+    imageProvider: imageProvider as ProviderKind,
+    textProvider: textProvider as ProviderKind,
     imageKey,
     textKey,
     textModel,

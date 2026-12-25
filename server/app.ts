@@ -12,6 +12,7 @@ import { resolve, join } from "node:path";
 import { Engine, GameError, hash } from "./engine.js";
 import { Store } from "./store.js";
 import { JobQueue } from "./queue.js";
+import { GenerationSettings } from "./generation-settings.js";
 import { providers } from "./ai.js";
 import { encodeChainGif } from "./chain-gif.js";
 import type { Config } from "./config.js";
@@ -78,7 +79,19 @@ export async function createApp(config: Config) {
   await app.register(rateLimit, { max: 1000, timeWindow: "1 minute" });
   const store = new Store(config.dataDir),
     engine = new Engine(store, config),
-    queue = new JobQueue(engine, providers(config));
+    generation = new GenerationSettings(store, config),
+    liveGeneration = config.demo
+      ? new GenerationSettings(store, {
+          ...config,
+          demo: false,
+          textProvider: "groq",
+          imageProvider: "tokvian",
+          textKey: "",
+          imageKey: "",
+        })
+      : generation,
+    queue = new JobQueue(engine, providers(config), generation);
+  engine.canUseManual = () => generation.canUseManual();
   const allowed = (origin: string | undefined) =>
     !origin ||
     origin === config.origin ||
@@ -165,6 +178,11 @@ export async function createApp(config: Config) {
     "/api/admin/login",
     { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
     async (req, reply) => {
+      const local = ["localhost", "127.0.0.1", "[::1]"].includes(
+        new URL(config.origin).hostname,
+      );
+      if ((!local || config.cookieSecure) && !process.env.ADMIN_CODE)
+        throw new GameError("Задайте ADMIN_CODE в окружении сервера", 403);
       if (
         z.object({ code: z.string() }).parse(req.body).code !==
         (process.env.ADMIN_CODE || "NeuroParty")
@@ -179,7 +197,7 @@ export async function createApp(config: Config) {
       return { ok: true };
     },
   );
-  app.addHook("preHandler", async (req) => {
+  app.addHook("onRequest", async (req) => {
     if (
       req.url.startsWith("/api/admin/") &&
       req.url.split("?")[0] !== "/api/admin/login" &&
@@ -187,6 +205,11 @@ export async function createApp(config: Config) {
     )
       throw new GameError("Введите код администратора", 403);
   });
+  app.addContentTypeParser(
+    "application/octet-stream",
+    { parseAs: "buffer" },
+    (_req, body, done) => done(null, body),
+  );
   const adminRooms = () =>
     [...engine.rooms.values()].map((r) => ({
       code: r.code,
@@ -222,7 +245,44 @@ export async function createApp(config: Config) {
     rooms: adminRooms(),
     phrases: engine.globalPhrases,
     demo: config.demo,
+    manualTasks: queue.manualTasks(),
   }));
+  const generationProfile = z.object({ profile: z.literal("live").optional() });
+  const generationFor = (query: unknown) =>
+    generationProfile.parse(query).profile === "live"
+      ? liveGeneration
+      : generation;
+  app.get("/api/admin/generation", async (req) =>
+    generationFor(req.query).view(),
+  );
+  app.post("/api/admin/generation", { bodyLimit: 80 * 1024 }, async (req) => {
+    const profile = generationFor(req.query);
+    const settings = profile.update(req.body);
+    if (profile === generation) queue.pump();
+    return settings;
+  });
+  const manualParams = z.object({ code: z.string().max(12), id: z.uuid() });
+  app.post(
+    "/api/admin/generation/:code/:id/upload",
+    {
+      bodyLimit: 10 * 1024 * 1024,
+      config: { rateLimit: { max: 48, timeWindow: "1 minute" } },
+    },
+    async (req) => {
+      const { code, id } = manualParams.parse(req.params);
+      if (!Buffer.isBuffer(req.body))
+        throw new GameError("Выберите файл изображения");
+      await queue.uploadManual(code, id, req.body);
+      queue.pump();
+      return { ok: true };
+    },
+  );
+  app.post("/api/admin/generation/:code/:id/skip", async (req) => {
+    const { code, id } = manualParams.parse(req.params);
+    queue.skipManual(code, id);
+    queue.pump();
+    return { ok: true };
+  });
   app.post("/api/admin/reset", async () => {
     avatarProfiles.clear();
     engine.resetServer();

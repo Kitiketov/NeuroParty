@@ -82,6 +82,7 @@ async function request(
   body: unknown,
   signal: AbortSignal,
 ): Promise<any> {
+  if (!key) throw new AIError("misconfigured");
   let response: Response;
   try {
     response = await fetch(`${base.replace(/\/$/, "")}/${path}`, {
@@ -177,7 +178,9 @@ export class OpenAIImage implements ImageGenerator {
         prompt,
         n: 1,
         size: c.imageSize,
-        response_format: "b64_json",
+        ...(c.imageProvider === "openai" && /^gpt-image(?:-|$)/.test(c.imageModel)
+          ? {}
+          : { response_format: "b64_json" }),
       },
       signal,
     );

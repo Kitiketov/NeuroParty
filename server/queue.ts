@@ -1,10 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { writeFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { AIError, type TextRewriter, type ImageGenerator } from "./ai.js";
+import {
+  AIError,
+  normalizeImage,
+  providers,
+  type TextRewriter,
+  type ImageGenerator,
+} from "./ai.js";
 import { intensity, roundChaos } from "./chaos.js";
-import { Engine } from "./engine.js";
+import { Engine, GameError } from "./engine.js";
 import { type Room, type Turn } from "./model.js";
+import type { GenerationSettings } from "./generation-settings.js";
+import type {
+  GenerationStage,
+  ManualGeneration,
+} from "../shared/generation.js";
 function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(new AIError("timeout"));
@@ -22,9 +33,11 @@ export class JobQueue {
   active = new Map<string, { controller: AbortController; stage: string }>();
   lastRoom = { text: "", image: "" };
   stopping = false;
+  uploading = new Set<string>();
   constructor(
     public engine: Engine,
     public adapters: { text: TextRewriter; image: ImageGenerator },
+    private generation?: GenerationSettings,
   ) {}
   pump() {
     if (this.stopping) return;
@@ -80,9 +93,188 @@ export class JobQueue {
       }
     }
   }
+  private async attempt<T>(
+    r: Room,
+    stage: GenerationStage,
+    signal: AbortSignal,
+    call: (adapter: JobQueue["adapters"], signal: AbortSignal) => Promise<T>,
+  ) {
+    const config = this.engine.config;
+    const settings = this.generation?.current;
+    if (!settings?.revision) {
+      return {
+        value: await abortable(call(this.adapters, signal), signal),
+        provider: stage === "text" ? config.textProvider : config.imageProvider,
+        model: stage === "text" ? config.textModel : config.imageModel,
+      };
+    }
+
+    const chain = settings[stage];
+    let failure = new AIError("misconfigured");
+    const deadline = this.engine.now() + config.generationMs;
+    for (const [index, profile] of chain.entries()) {
+      signal.throwIfAborted();
+      const remaining =
+        Math.min(deadline, r.match?.generationDeadlineAt ?? deadline) -
+        this.engine.now();
+      if (remaining <= 0) throw new AIError("timeout");
+      const timeout = Math.min(
+        profile.timeoutMs,
+        Math.max(1, Math.floor(remaining / (chain.length - index))),
+      );
+      const attemptSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(timeout),
+      ]);
+      const adapters = providers(
+        this.generation!.adapterConfig(stage, profile),
+      );
+      try {
+        const value = await abortable(
+          call(adapters, attemptSignal),
+          attemptSignal,
+        );
+        return { value, provider: profile.name, model: profile.model };
+      } catch (error) {
+        failure = error instanceof AIError ? error : new AIError("unknown");
+        if (failure.kind === "rejected" || signal.aborted) throw failure;
+      }
+    }
+    throw failure;
+  }
+  private async finishImage(
+    r: Room,
+    t: Turn,
+    bytes: Buffer,
+    valid: () => boolean,
+    provider: string,
+    model: string,
+  ) {
+    const id = randomUUID();
+    const temp = join(this.engine.config.dataDir, "images", `${id}.tmp`);
+    const dest = join(this.engine.config.dataDir, "images", `${id}.png`);
+    let saved = false;
+    try {
+      await writeFile(temp, bytes, { flag: "wx" });
+      if (!valid()) return false;
+      await rename(temp, dest);
+      if (!valid()) return false;
+      const previous = {
+        outputImageId: t.outputImageId,
+        status: t.status,
+        stage: t.stage,
+        running: t.running,
+        metadata: t.metadata,
+      };
+      t.outputImageId = id;
+      t.status = "success";
+      t.stage = "done";
+      t.running = false;
+      t.metadata = {
+        ...t.metadata,
+        imageProvider: provider,
+        imageModel: model,
+      };
+      try {
+        this.engine.store.saveImage(r, id);
+      } catch (error) {
+        Object.assign(t, previous);
+        throw error;
+      }
+      saved = true;
+      return true;
+    } finally {
+      if (!saved)
+        await Promise.all(
+          [temp, dest].map((path) => unlink(path).catch(() => {})),
+        );
+    }
+  }
+  manualTasks(): ManualGeneration[] {
+    return [...this.engine.rooms.values()].flatMap((r) => {
+      const match = r.match;
+      if (!match || !["WRITING", "GENERATING"].includes(r.phase)) return [];
+      return this.engine
+        .current(r)
+        .filter(
+          (t) =>
+            t.status === "pending" && t.stage === "manual" && t.effectivePrompt,
+        )
+        .map((t) => ({
+          id: t.id,
+          roomCode: r.code,
+          roomName: r.name,
+          round: t.round,
+          chain: t.chain + 1,
+          prompt: t.effectivePrompt!,
+          serverNow: this.engine.now(),
+          deadlineAt: match.generationDeadlineAt,
+          paused: r.pausedAt !== undefined,
+        }));
+    });
+  }
+  private manualTurn(code: string, id: string) {
+    const r = this.engine.get(code);
+    const match = r.match;
+    const t = this.engine.current(r).find((turn) => turn.id === id);
+    const valid = () =>
+      !!match &&
+      r.match === match &&
+      !!t &&
+      t.status === "pending" &&
+      t.stage === "manual" &&
+      ["WRITING", "GENERATING"].includes(r.phase) &&
+      (match.generationDeadlineAt === undefined ||
+        (r.pausedAt ?? this.engine.now()) < match.generationDeadlineAt);
+    if (!t || !valid())
+      throw new GameError("Ручное задание уже завершено или истекло", 409);
+    return { r, t, valid };
+  }
+  async uploadManual(code: string, id: string, raw: Buffer) {
+    const { r, t, valid } = this.manualTurn(code, id);
+    if (this.uploading.has(id))
+      throw new GameError("Изображение уже загружается", 409);
+    this.uploading.add(id);
+    try {
+      let bytes: Buffer;
+      try {
+        bytes = await normalizeImage(raw);
+      } catch {
+        throw new GameError(
+          "Загрузите PNG, JPEG или WebP до 10 МБ и 4096 × 4096",
+        );
+      }
+      if (
+        !valid() ||
+        !(await this.finishImage(r, t, bytes, valid, "manual", ""))
+      )
+        throw new GameError("Ручное задание уже завершено или истекло", 409);
+      this.engine.advance(r);
+      this.engine.save(r);
+    } finally {
+      this.uploading.delete(id);
+    }
+  }
+  skipManual(code: string, id: string) {
+    const { r, t } = this.manualTurn(code, id);
+    this.engine.fallback(t, "manual_skipped");
+    this.engine.advance(r);
+    this.engine.save(r);
+  }
+  private failImage(t: Turn, reason: string) {
+    if (this.generation?.canUseManual()) this.engine.requestManual(t);
+    else this.engine.fallback(t, reason);
+  }
   async run(r: Room, t: Turn, stage: "text" | "image") {
+    if (stage === "image" && this.generation?.current.mode === "manual") {
+      this.engine.requestManual(t);
+      this.engine.advance(r);
+      this.engine.save(r);
+      return;
+    }
     const c = this.engine.config,
       controller = new AbortController(),
+      custom = !!this.generation?.current.revision,
       timeout = stage === "text" ? c.textTimeout : c.imageTimeout,
       matchId = r.match!.id;
     t.running = true;
@@ -90,7 +282,9 @@ export class JobQueue {
     t.stageDeadlineAt = this.engine.now() + timeout;
     this.active.set(t.id, { controller, stage });
     this.engine.save(r);
-    const timer = setTimeout(() => controller.abort(), timeout);
+    const timer = custom
+      ? undefined
+      : setTimeout(() => controller.abort(), timeout);
     const signal = controller.signal;
     const valid = () =>
       !this.stopping &&
@@ -101,8 +295,12 @@ export class JobQueue {
       t.stage === stage;
     try {
       if (stage === "text") {
-        const text = await abortable(
-          this.adapters.text.rewrite(
+        const {
+          value: text,
+          provider,
+          model,
+        } = await this.attempt(r, stage, signal, (adapter, attemptSignal) =>
+          adapter.text.rewrite(
             {
               prompt: t.originalPrompt!,
               modifierId: t.modifierId!,
@@ -110,9 +308,8 @@ export class JobQueue {
                 roundChaos(r.match!.settings, r.match!.order.length, t.round),
               ),
             },
-            signal,
+            attemptSignal,
           ),
-          signal,
         );
         if (!valid()) return;
         t.effectivePrompt = text;
@@ -120,47 +317,29 @@ export class JobQueue {
           text === t.originalPrompt ? "not_applied" : "applied";
         t.metadata = {
           ...t.metadata,
-          textProvider: c.textProvider,
-          textModel: c.textModel,
+          textProvider: provider,
+          textModel: model,
         };
         t.stage = "image";
         t.attempts = 0;
         t.nextAttemptAt = undefined;
       } else {
-        const bytes = await abortable(
-          this.adapters.image.generate(t.effectivePrompt!, signal),
-          signal,
+        const {
+          value: bytes,
+          provider,
+          model,
+        } = await this.attempt(r, stage, signal, (adapter, attemptSignal) =>
+          adapter.image.generate(t.effectivePrompt!, attemptSignal),
         );
         if (!valid()) return;
-        const id = randomUUID(),
-          temp = join(c.dataDir, "images", `${id}.tmp`),
-          dest = join(c.dataDir, "images", `${id}.png`);
-        await writeFile(temp, bytes, { flag: "wx" });
-        if (!valid()) {
-          await unlink(temp).catch(() => {});
-          return;
-        }
-        await rename(temp, dest);
-        if (!valid()) {
-          await unlink(dest).catch(() => {});
-          return;
-        }
-        t.outputImageId = id;
-        t.status = "success";
-        t.stage = "done";
-        t.running = false;
-        t.metadata = {
-          ...t.metadata,
-          imageProvider: c.imageProvider,
-          imageModel: c.imageModel,
-        };
-        this.engine.store.saveImage(r, id);
+        await this.finishImage(r, t, bytes, valid, provider, model);
       }
     } catch (error) {
       if (
         this.stopping ||
         r.match?.id !== matchId ||
         t.status !== "pending" ||
+        t.stage !== stage ||
         r.phase === "CLOSED"
       )
         return;
@@ -171,6 +350,7 @@ export class JobQueue {
       if (e.kind === "rejected")
         this.engine.fallback(t, "content_rejected", true);
       else if (
+        !custom &&
         t.attempts < 2 &&
         (e.kind === "rate_limit" ||
           (stage === "text" && e.kind === "transient"))
@@ -186,7 +366,7 @@ export class JobQueue {
         t.stage = "image";
         t.attempts = 0;
         t.nextAttemptAt = undefined;
-      } else this.engine.fallback(t, e.kind);
+      } else this.failImage(t, e.kind);
       console.info(
         JSON.stringify({
           event: "ai_error",
@@ -202,13 +382,13 @@ export class JobQueue {
       clearTimeout(timer);
       this.active.delete(t.id);
       if (!this.stopping && r.match?.id === matchId) {
-        if (t.status === "pending" && signal.aborted) {
+        if (t.status === "pending" && t.stage === stage && signal.aborted) {
           if (stage === "text") {
             t.effectivePrompt = t.originalPrompt;
             t.modifierOutcome = "not_applied";
             t.stage = "image";
             t.attempts = 0;
-          } else this.engine.fallback(t, "timeout");
+          } else this.failImage(t, "timeout");
         }
         t.running = false;
         this.engine.advance(r);

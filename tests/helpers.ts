@@ -12,6 +12,8 @@ export function config() {
   process.env.TEXT_PROVIDER = "mock";
   return {
     ...readConfig(),
+    imageKey: "test-image-key",
+    textKey: "test-text-key",
     dataDir: mkdtempSync(join(tmpdir(), "neurogartik-test-")),
     createSecret: "",
     cookieSecure: false,

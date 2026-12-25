@@ -34,6 +34,7 @@ export class Engine {
   globalPhrases = [...standardPhrases];
   connections = new Map<string, number>();
   onChange: (room: Room) => void = () => {};
+  canUseManual: () => boolean = () => false;
   constructor(
     public store: Store,
     public config: Config,
@@ -477,6 +478,7 @@ export class Engine {
     m.roundId = randomUUID();
     m.deadlineAt = this.now() + m.settings.writeSeconds * 1000;
     m.generationDeadlineAt = undefined;
+    m.manualWindow = undefined;
     r.phase = "WRITING";
     if (m.phraseRounds) {
       const used = new Set(m.phraseRounds.map((x) => x.phrase));
@@ -531,6 +533,13 @@ export class Engine {
     }
     if (t.modifierOutcome === "pending") t.modifierOutcome = "not_applied";
   }
+  requestManual(t: Turn) {
+    t.effectivePrompt ??= t.originalPrompt;
+    if (t.modifierOutcome === "pending") t.modifierOutcome = "not_applied";
+    t.running = false;
+    t.stage = "manual";
+    t.nextAttemptAt = undefined;
+  }
   advance(r: Room) {
     if (
       r.pausedAt !== undefined ||
@@ -543,6 +552,17 @@ export class Engine {
     if (r.phase === "WRITING" && turns.every((t) => t.status !== "waiting")) {
       r.phase = "GENERATING";
       m.generationDeadlineAt = this.now() + this.config.generationMs;
+    }
+    if (
+      r.phase === "GENERATING" &&
+      !m.manualWindow &&
+      turns.some((t) => t.stage === "manual" && t.status === "pending")
+    ) {
+      m.manualWindow = true;
+      m.generationDeadlineAt = Math.max(
+        m.generationDeadlineAt!,
+        this.now() + 300_000,
+      );
     }
     if (r.phase === "GENERATING" && turns.every(terminal)) {
       if (m.round === m.order.length) {
@@ -615,8 +635,12 @@ export class Engine {
         r.phase === "GENERATING" &&
         this.now() >= r.match!.generationDeadlineAt!
       ) {
+        const manual = !r.match!.manualWindow && this.canUseManual();
         for (const t of this.current(r))
-          if (!terminal(t)) this.fallback(t, "round_timeout");
+          if (!terminal(t)) {
+            if (manual && t.originalPrompt) this.requestManual(t);
+            else this.fallback(t, "round_timeout");
+          }
         changed = true;
       }
       const before = `${r.phase}:${r.match?.round}`;

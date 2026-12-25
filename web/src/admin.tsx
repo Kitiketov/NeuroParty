@@ -9,6 +9,11 @@ import {
   type Theme,
 } from "../../shared/types.js";
 import { RoomOptionsPanel } from "./room-options.js";
+import {
+  GenerationSettingsPanel,
+  ManualGenerationQueue,
+} from "./admin-generation.js";
+import type { ManualGeneration } from "../../shared/generation.js";
 type RoomInfo = {
   name: string;
   code: string;
@@ -30,7 +35,12 @@ type RoomInfo = {
     avatarImage?: string;
   }[];
 };
-type Dashboard = { demo: boolean; rooms: RoomInfo[]; phrases: string[] };
+type Dashboard = {
+  demo: boolean;
+  rooms: RoomInfo[];
+  phrases: string[];
+  manualTasks: ManualGeneration[];
+};
 const names = {
   original: "Исходная",
   ocean: "Океан",
@@ -115,10 +125,12 @@ function HoldButton({
 export function AdminPanel({
   api,
   currentRoom,
+  copyText,
   close,
 }: {
   currentRoom?: string;
-  api: (path: string, body?: unknown) => Promise<any>;
+  copyText: (value: string) => Promise<boolean>;
+  api: (path: string, body?: unknown, timeout?: number) => Promise<any>;
   close: () => void;
 }) {
   const [data, setData] = useState<Dashboard>(),
@@ -225,7 +237,17 @@ export function AdminPanel({
         </form>
       ) : (
         <>
-          <nav aria-label="Комнаты сервера">
+          <nav aria-label="Управление сервером">
+            <GameButton
+              aria-pressed={selected === "generation"}
+              onClick={() => {
+                select("generation");
+                setError("");
+              }}
+            >
+              Генерация
+              {data.manualTasks.length > 0 && " · " + data.manualTasks.length}
+            </GameButton>
             {[{ code: "global", name: "Все комнаты" }, ...data.rooms].map(
               (r) => (
                 <GameButton
@@ -244,6 +266,17 @@ export function AdminPanel({
               ),
             )}
           </nav>
+          {selected === "generation" && (
+            <>
+              <ManualGenerationQueue
+                tasks={data.manualTasks}
+                api={api}
+                copyText={copyText}
+                refresh={refresh}
+              />
+              <GenerationSettingsPanel api={api} demo={data.demo} />
+            </>
+          )}
           {selected === "global" &&
             data.demo &&
             data.rooms.some((r) => r.phase === "LOBBY") && (
@@ -261,7 +294,9 @@ export function AdminPanel({
                   ))}
               </section>
             )}
-          {!data.rooms.length && <p>На сервере пока нет комнат.</p>}
+          {selected !== "generation" && !data.rooms.length && (
+            <p>На сервере пока нет комнат.</p>
+          )}
           {room && (
             <>
               <h2>
@@ -281,6 +316,16 @@ export function AdminPanel({
                     ) +
                     " с"}
               </p>
+              {data.manualTasks.some((task) => task.roomCode === room.code) && (
+                <ManualGenerationQueue
+                  tasks={data.manualTasks.filter(
+                    (task) => task.roomCode === room.code,
+                  )}
+                  api={api}
+                  copyText={copyText}
+                  refresh={refresh}
+                />
+              )}
               <div className="admin-actions">
                 <label className="game-field">
                   <span>Тема комнаты</span>
@@ -505,23 +550,29 @@ export function AdminPanel({
               </HoldButton>
             </>
           )}
-          <hr />
-          <h2>Сброс сервера</h2>
-          <p>Удалит все комнаты, игроков, изображения и добавленные фразы.</p>
-          <HoldButton
-            ms={3000}
-            disabled={busy}
-            action={() =>
-              void run(async () => {
-                await api("/admin/reset", {});
-                setData(undefined);
-                select("global");
-                setPhrase("");
-              })
-            }
-          >
-            Удерживайте для сброса сервера
-          </HoldButton>
+          {selected !== "generation" && (
+            <>
+              <hr />
+              <h2>Сброс сервера</h2>
+              <p>
+                Удалит все комнаты, игроков, изображения и добавленные фразы.
+              </p>
+              <HoldButton
+                ms={3000}
+                disabled={busy}
+                action={() =>
+                  void run(async () => {
+                    await api("/admin/reset", {});
+                    setData(undefined);
+                    select("global");
+                    setPhrase("");
+                  })
+                }
+              >
+                Удерживайте для сброса сервера
+              </HoldButton>
+            </>
+          )}
         </>
       )}
     </section>

@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readdirSync, unlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Room } from "./model.js";
+import type { GenerationConfiguration } from "./generation-settings.js";
 export class Store {
   db: DatabaseSync;
   constructor(public dir: string) {
@@ -12,7 +13,21 @@ export class Store {
  CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY); INSERT OR IGNORE INTO schema_version VALUES(1);
  CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY,code TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,created_at INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS match_archive (id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,state TEXT NOT NULL,created_at INTEGER NOT NULL);`);
+ CREATE TABLE IF NOT EXISTS match_archive (id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,state TEXT NOT NULL,created_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS generation_settings (id INTEGER PRIMARY KEY CHECK(id IN (1,2)), state TEXT NOT NULL);`);
+  }
+  loadGeneration(demo: boolean): GenerationConfiguration | undefined {
+    const row = this.db
+      .prepare("SELECT state FROM generation_settings WHERE id=?")
+      .get(demo ? 2 : 1);
+    return row && JSON.parse(row.state as string);
+  }
+  saveGeneration(demo: boolean, settings: GenerationConfiguration) {
+    this.db
+      .prepare(
+        "INSERT INTO generation_settings VALUES(?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state",
+      )
+      .run(demo ? 2 : 1, JSON.stringify(settings));
   }
   load(): Room[] {
     return this.db

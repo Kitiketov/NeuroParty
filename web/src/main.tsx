@@ -26,10 +26,17 @@ import "./game-interface.css";
 import "./game-support.css";
 
 async function api(path: string, body?: unknown, timeout = 8000) {
+  const binary = body instanceof Blob;
   const res = await fetch(`/api${path}`, {
     method: body ? "POST" : "GET",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    headers: body
+      ? {
+          "Content-Type": binary
+            ? "application/octet-stream"
+            : "application/json",
+        }
+      : undefined,
+    body: binary ? body : body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(timeout),
   });
   const data = await res.json();
@@ -380,6 +387,7 @@ function App() {
             <AdminPanel
               currentRoom={state?.code}
               api={api}
+              copyText={copyText}
               close={() => setAdmin(false)}
             />
           ) : !state ? (
