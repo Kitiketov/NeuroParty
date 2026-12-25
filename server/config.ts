@@ -57,7 +57,9 @@ export function readConfig() {
     port: number("PORT", 3000, 1, 65535),
     origin,
     cookieSecure: process.env.COOKIE_SECURE === "true",
-    createSecret: process.env.CREATE_ROOM_SECRET || "",
+    createSecret: process.env.CREATE_ROOM_SECRET?.trim()
+      ? process.env.CREATE_ROOM_SECRET
+      : "",
   };
 }
 export type Config = ReturnType<typeof readConfig>;
