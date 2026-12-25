@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  glasnaBase,
   type GenerationMode,
   type GenerationSettingsView,
   type GenerationStage,
+  type GlasnaCheck,
   type ManualGeneration,
   type ProviderKind,
   type ProviderView,
@@ -40,6 +42,17 @@ const providerOptions = {
   },
 };
 
+const glasnaModels = [
+  { name: "Гласна · Nano Banana 3", model: "nano-banana-3" },
+  { name: "Гласна · Qwen Image 3 Pro", model: "qwen-image-3-pro" },
+];
+const providerLimit = 8;
+const rubles = new Intl.NumberFormat("ru-RU", {
+  style: "currency",
+  currency: "RUB",
+});
+type CheckState = { busy?: boolean; message?: string; alert?: boolean };
+
 function providerDefaults(stage: GenerationStage, kind: ProviderKind) {
   const { title, base, model } = providerOptions[kind];
   return {
@@ -59,22 +72,60 @@ function ProviderList({
   entries,
   demo,
   change,
+  api,
 }: {
   stage: GenerationStage;
   entries: ProviderDraft[];
   demo: boolean;
   change: (next: ProviderDraft[]) => void;
+  api: AdminApi;
 }) {
+  const [checks, setChecks] = useState<Record<string, CheckState>>({});
   const image = stage === "image";
   const kinds: ProviderKind[] = demo
     ? ["mock"]
     : image
       ? ["tokvian", "openai"]
       : ["groq", "openai"];
-  const edit = (id: string, data: Partial<ProviderDraft>) =>
+  const missingGlasnaModels = glasnaModels.filter(
+    ({ model }) =>
+      !entries.some(
+        (entry) =>
+          entry.base.replace(/\/$/, "") === glasnaBase && entry.model === model,
+      ),
+  );
+  const setCheck = (id: string, state: CheckState) =>
+    setChecks((current) => ({ ...current, [id]: state }));
+  const edit = (id: string, data: Partial<ProviderDraft>) => {
+    setCheck(id, {});
     change(
       entries.map((entry) => (entry.id === id ? { ...entry, ...data } : entry)),
     );
+  };
+  const checkGlasna = async ({
+    id,
+    base,
+    model,
+    size,
+    apiKey,
+  }: ProviderDraft) => {
+    setCheck(id, { busy: true });
+    try {
+      const result: GlasnaCheck = await api(
+        "/admin/generation/check-glasna?profile=live",
+        { id, base, model, size, apiKey },
+      );
+      const summary = `Ключ принят. Баланс ${rubles.format(result.balanceRub)}. Оценка за картинку ${rubles.format(result.estimatedCostRub)}.`;
+      setCheck(id, {
+        message: result.fundsAvailable
+          ? summary
+          : `${summary} Для резерва ${rubles.format(result.holdRub)} не хватает баланса или лимита ключа.`,
+        alert: !result.fundsAvailable,
+      });
+    } catch (error) {
+      setCheck(id, { message: (error as Error).message, alert: true });
+    }
+  };
   const move = (index: number, offset: number) => {
     const next = [...entries];
     const [entry] = next.splice(index, 1);
@@ -92,7 +143,11 @@ function ProviderList({
         </p>
       )}
       {entries.map((entry, index) => (
-        <fieldset className="admin-provider" key={entry.id}>
+        <fieldset
+          className="admin-provider"
+          key={entry.id}
+          disabled={checks[entry.id]?.busy}
+        >
           <legend>
             {index + 1}. {entry.name || "Провайдер"}
           </legend>
@@ -184,6 +239,20 @@ function ProviderList({
             />
           </div>
           <div className="admin-actions">
+            {image &&
+              !demo &&
+              entry.base.trim().replace(/\/$/, "") === glasnaBase && (
+                <GameButton
+                  disabled={
+                    !(entry.apiKey?.trim() || entry.hasKey) ||
+                    !entry.model.trim() ||
+                    !entry.size.trim()
+                  }
+                  onClick={() => void checkGlasna(entry)}
+                >
+                  {checks[entry.id]?.busy ? "Проверяем…" : "Проверить ключ"}
+                </GameButton>
+              )}
             <GameButton
               aria-label={`Выше: ${entry.name}`}
               disabled={!index}
@@ -205,21 +274,49 @@ function ProviderList({
               Удалить
             </GameButton>
           </div>
+          {checks[entry.id]?.message && (
+            <p role={checks[entry.id].alert ? "alert" : "status"}>
+              {checks[entry.id].message}
+            </p>
+          )}
         </fieldset>
       ))}
-      <GameButton
-        disabled={entries.length >= 8}
-        onClick={() =>
-          change([
-            ...entries,
-            { id: commandId(), ...providerDefaults(stage, kinds[0]) },
-          ])
-        }
-      >
-        {image
-          ? "Добавить провайдера изображений"
-          : "Добавить текстового провайдера"}
-      </GameButton>
+      <div className="admin-actions">
+        <GameButton
+          disabled={entries.length >= providerLimit}
+          onClick={() =>
+            change([
+              ...entries,
+              { id: commandId(), ...providerDefaults(stage, kinds[0]) },
+            ])
+          }
+        >
+          {image
+            ? "Добавить провайдера изображений"
+            : "Добавить текстового провайдера"}
+        </GameButton>
+        {image && !demo && missingGlasnaModels.length > 0 && (
+          <GameButton
+            disabled={
+              entries.length + missingGlasnaModels.length > providerLimit
+            }
+            onClick={() =>
+              change([
+                ...entries,
+                ...missingGlasnaModels.map((model) => ({
+                  id: commandId(),
+                  ...providerDefaults("image", "openai"),
+                  ...model,
+                  base: glasnaBase,
+                  timeoutMs: 180_000,
+                })),
+              ])
+            }
+          >
+            Добавить модели Гласны
+          </GameButton>
+        )}
+      </div>
     </section>
   );
 }
@@ -227,41 +324,74 @@ function ProviderList({
 export function GenerationSettingsPanel({
   api,
   demo,
+  onModeChange,
 }: {
   api: AdminApi;
   demo: boolean;
+  onModeChange: (demo: boolean) => void;
 }) {
-  const [liveProfile, setLiveProfile] = useState(false);
-  const editingDemo = demo && !liveProfile;
+  const [editingDemo, setEditingDemo] = useState(demo);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState("");
+  const switchMode = async (demo: boolean) => {
+    setSwitching(true);
+    setSwitchError("");
+    try {
+      const result: { demo: boolean } = await api("/admin/generation/mode", {
+        demo,
+      });
+      onModeChange(result.demo);
+    } catch (error) {
+      setSwitchError((error as Error).message);
+    } finally {
+      setSwitching(false);
+    }
+  };
   return (
     <section
       className="admin-section admin-generation"
       aria-label="Настройки генерации"
     >
-      <h2>Провайдеры генерации</h2>
-      {demo && (
-        <>
-          <nav aria-label="Профиль генерации">
-            <GameButton
-              aria-pressed={editingDemo}
-              onClick={() => setLiveProfile(false)}
-            >
-              Демо
-            </GameButton>
-            <GameButton
-              aria-pressed={!editingDemo}
-              onClick={() => setLiveProfile(true)}
-            >
-              Реальные провайдеры
-            </GameButton>
-          </nav>
-          <p>
-            {editingDemo
-              ? "В демоиграх используются локальные заглушки."
-              : "Этот список используется при DEMO_MODE=false. Сейчас демоигры продолжают работать на заглушках."}
-          </p>
-        </>
-      )}
+      <h2>Режим генерации</h2>
+      <nav aria-label="Режим новых матчей">
+        <GameButton
+          aria-pressed={demo}
+          disabled={switching}
+          onClick={() => !demo && void switchMode(true)}
+        >
+          Демо
+        </GameButton>
+        <GameButton
+          aria-pressed={!demo}
+          disabled={switching}
+          onClick={() => demo && void switchMode(false)}
+        >
+          Реальные генерации
+        </GameButton>
+      </nav>
+      <p role="status">
+        {switching
+          ? "Переключаем режим…"
+          : demo
+            ? "Новые матчи используют демогенерацию."
+            : "Новые матчи используют реальные API. Запросы могут списывать баланс."}
+      </p>
+      {switchError && <GameNotice alert>{switchError}</GameNotice>}
+      <h3>Настройки провайдеров</h3>
+      <nav aria-label="Редактируемый профиль">
+        <GameButton
+          aria-pressed={editingDemo}
+          onClick={() => setEditingDemo(true)}
+        >
+          Демо-профиль
+        </GameButton>
+        <GameButton
+          aria-pressed={!editingDemo}
+          onClick={() => setEditingDemo(false)}
+        >
+          Реальные провайдеры
+        </GameButton>
+      </nav>
       <p>Порядок в списке задаёт, к кому обращаться следующим при ошибке.</p>
       <GenerationSettingsEditor
         key={String(editingDemo)}
@@ -279,9 +409,7 @@ function GenerationSettingsEditor({
   api: AdminApi;
   demo: boolean;
 }) {
-  const endpoint = demo
-    ? "/admin/generation"
-    : "/admin/generation?profile=live";
+  const endpoint = `/admin/generation?profile=${demo ? "demo" : "live"}`;
   const [settings, setSettings] = useState<SettingsDraft>();
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState("");
@@ -292,7 +420,7 @@ function GenerationSettingsEditor({
     setNotice("");
     try {
       const next: GenerationSettingsView = await api(endpoint);
-      if (!demo && next.profile !== "live")
+      if (next.profile !== (demo ? "demo" : "live"))
         throw new Error(
           "На этом сервере ещё недоступен профиль реальных провайдеров.",
         );
@@ -358,12 +486,14 @@ function GenerationSettingsEditor({
                 stage="image"
                 entries={settings.image}
                 demo={demo}
+                api={api}
                 change={(image) => change({ image })}
               />
               <ProviderList
                 stage="text"
                 entries={settings.text}
                 demo={demo}
+                api={api}
                 change={(text) => change({ text })}
               />
             </div>

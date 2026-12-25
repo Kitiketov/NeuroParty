@@ -5,6 +5,7 @@ import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
+import type { Room } from "./model.js";
 import { Server } from "socket.io";
 import { z } from "zod";
 import { existsSync, createReadStream } from "node:fs";
@@ -77,21 +78,30 @@ export async function createApp(config: Config) {
   const app = Fastify({ bodyLimit: 4096, logger: false });
   await app.register(cookie);
   await app.register(rateLimit, { max: 1000, timeWindow: "1 minute" });
-  const store = new Store(config.dataDir),
-    engine = new Engine(store, config),
-    generation = new GenerationSettings(store, config),
-    liveGeneration = config.demo
-      ? new GenerationSettings(store, {
-          ...config,
-          demo: false,
-          textProvider: "groq",
-          imageProvider: "tokvian",
-          textKey: "",
-          imageKey: "",
-        })
-      : generation,
-    queue = new JobQueue(engine, providers(config), generation);
-  engine.canUseManual = () => generation.canUseManual();
+  const store = new Store(config.dataDir);
+  const runtimeConfig = {
+    ...config,
+    demo: store.loadGenerationMode() ?? config.demo,
+  };
+  const engine = new Engine(store, runtimeConfig);
+  const demoGeneration = new GenerationSettings(store, {
+    ...config,
+    demo: true,
+    textProvider: "mock",
+    imageProvider: "mock",
+  });
+  const liveGeneration = new GenerationSettings(store, {
+    ...config,
+    demo: false,
+    textProvider: config.demo ? "groq" : config.textProvider,
+    imageProvider: config.demo ? "tokvian" : config.imageProvider,
+    textKey: config.demo ? "" : config.textKey,
+    imageKey: config.demo ? "" : config.imageKey,
+  });
+  const settingsForRoom = (room: Room) =>
+    engine.demoFor(room) ? demoGeneration : liveGeneration;
+  const queue = new JobQueue(engine, providers(config), settingsForRoom);
+  engine.canUseManual = (room) => settingsForRoom(room).canUseManual();
   const allowed = (origin: string | undefined) =>
     !origin ||
     origin === config.origin ||
@@ -215,6 +225,7 @@ export async function createApp(config: Config) {
       code: r.code,
       name: r.name,
       phase: r.phase,
+      demo: engine.demoFor(r),
       settings: r.settings,
       phrases: r.phrasePool,
       theme: r.theme || "original",
@@ -244,22 +255,52 @@ export async function createApp(config: Config) {
   app.get("/api/admin/dashboard", async () => ({
     rooms: adminRooms(),
     phrases: engine.globalPhrases,
-    demo: config.demo,
+    demo: runtimeConfig.demo,
     manualTasks: queue.manualTasks(),
   }));
-  const generationProfile = z.object({ profile: z.literal("live").optional() });
-  const generationFor = (query: unknown) =>
-    generationProfile.parse(query).profile === "live"
-      ? liveGeneration
-      : generation;
+  const generationProfile = z.object({
+    profile: z.enum(["demo", "live"]).optional(),
+  });
+  const generationFor = (query: unknown) => {
+    const { profile } = generationProfile.parse(query);
+    return (profile ? profile === "demo" : runtimeConfig.demo)
+      ? demoGeneration
+      : liveGeneration;
+  };
   app.get("/api/admin/generation", async (req) =>
     generationFor(req.query).view(),
   );
   app.post("/api/admin/generation", { bodyLimit: 80 * 1024 }, async (req) => {
     const profile = generationFor(req.query);
     const settings = profile.update(req.body);
-    if (profile === generation) queue.pump();
+    queue.pump();
     return settings;
+  });
+  app.post(
+    "/api/admin/generation/check-glasna",
+    {
+      bodyLimit: 16 * 1024,
+      config: { rateLimit: { max: 12, timeWindow: "1 minute" } },
+    },
+    async (req) => generationFor(req.query).checkGlasna(req.body),
+  );
+  app.post("/api/admin/generation/mode", async (req) => {
+    const { demo } = z.object({ demo: z.boolean() }).parse(req.body);
+    if (demo === runtimeConfig.demo) return { demo };
+    const { mode, image } = liveGeneration.current;
+    if (
+      !demo &&
+      mode !== "manual" &&
+      !image.some((provider) => provider.model && provider.apiKey)
+    )
+      throw new GameError(
+        "Сохраните модель изображений и API-ключ в профиле реальных провайдеров",
+      );
+    store.saveGenerationMode(demo);
+    runtimeConfig.demo = demo;
+    for (const room of engine.rooms.values())
+      if (room.phase === "LOBBY") engine.save(room);
+    return { demo };
   });
   const manualParams = z.object({ code: z.string().max(12), id: z.uuid() });
   app.post(
@@ -302,7 +343,8 @@ export async function createApp(config: Config) {
       .parse(params);
     const room = engine.get(code),
       bot = room.players.find((p) => p.id === id && p.bot && !p.left);
-    if (!config.demo || !bot) throw new GameError("Бот недоступен", 404);
+    if (!engine.demoFor(room) || !bot)
+      throw new GameError("Бот недоступен", 404);
     return { room, bot };
   };
   app.post(
@@ -488,7 +530,7 @@ export async function createApp(config: Config) {
   });
   app.get("/api/config", async (req) => ({
     avatarImage: avatarProfiles.get(req.cookies.ng_photo || ""),
-    demo: config.demo,
+    demo: runtimeConfig.demo,
     requiresInvite: !!config.createSecret,
   }));
   app.post(

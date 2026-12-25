@@ -14,7 +14,21 @@ export class Store {
  CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY,code TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,created_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS match_archive (id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,state TEXT NOT NULL,created_at INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS generation_settings (id INTEGER PRIMARY KEY CHECK(id IN (1,2)), state TEXT NOT NULL);`);
+ CREATE TABLE IF NOT EXISTS generation_settings (id INTEGER PRIMARY KEY CHECK(id IN (1,2)), state TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS generation_mode (id INTEGER PRIMARY KEY CHECK(id=1), demo INTEGER NOT NULL CHECK(demo IN (0,1)));`);
+  }
+  loadGenerationMode() {
+    const row = this.db
+      .prepare("SELECT demo FROM generation_mode WHERE id=1")
+      .get();
+    return row && row.demo === 1;
+  }
+  saveGenerationMode(demo: boolean) {
+    this.db
+      .prepare(
+        "INSERT INTO generation_mode VALUES (1,?) ON CONFLICT(id) DO UPDATE SET demo=excluded.demo",
+      )
+      .run(Number(demo));
   }
   loadGeneration(demo: boolean): GenerationConfiguration | undefined {
     const row = this.db

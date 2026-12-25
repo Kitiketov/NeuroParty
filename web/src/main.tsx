@@ -389,6 +389,9 @@ function App() {
               api={api}
               copyText={copyText}
               close={() => setAdmin(false)}
+              onModeChange={(demo) =>
+                setConfig((current) => ({ ...current, demo }))
+              }
             />
           ) : !state ? (
             <EntryScreen
@@ -513,7 +516,7 @@ function App() {
         </div>
         {help && (
           <RulesDialog
-            demo={Boolean(state?.demo || config.demo)}
+            demo={state?.demo ?? config.demo}
             onClose={() => setHelp(false)}
             onAdmin={() => {
               setHelp(false);

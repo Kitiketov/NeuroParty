@@ -18,6 +18,7 @@ type RoomInfo = {
   name: string;
   code: string;
   phase: string;
+  demo?: boolean;
   phrases: string[];
   settings: Settings;
   theme: Theme;
@@ -127,11 +128,13 @@ export function AdminPanel({
   currentRoom,
   copyText,
   close,
+  onModeChange,
 }: {
   currentRoom?: string;
   copyText: (value: string) => Promise<boolean>;
   api: (path: string, body?: unknown, timeout?: number) => Promise<any>;
   close: () => void;
+  onModeChange: (demo: boolean) => void;
 }) {
   const [data, setData] = useState<Dashboard>(),
     [code, setCode] = useState(""),
@@ -274,7 +277,14 @@ export function AdminPanel({
                 copyText={copyText}
                 refresh={refresh}
               />
-              <GenerationSettingsPanel api={api} demo={data.demo} />
+              <GenerationSettingsPanel
+                api={api}
+                demo={data.demo}
+                onModeChange={(demo) => {
+                  setData((current) => current && { ...current, demo });
+                  onModeChange(demo);
+                }}
+              />
             </>
           )}
           {selected === "global" &&
@@ -386,7 +396,7 @@ export function AdminPanel({
               </div>
               <h3>Игроки</h3>
               {data.demo && room.phase === "LOBBY" && addBotButton(room)}
-              {data.demo &&
+              {(room.demo ?? data.demo) &&
                 room.players.some((p) => p.id === botId && p.bot) && (
                   <BotSeat
                     key={room.code + botId}
@@ -415,12 +425,12 @@ export function AdminPanel({
                         ? "на связи"
                         : "не в сети"}{" "}
                     {p.host && "· ведущий"}{" "}
-                    {data.demo && p.bot && (
+                    {(room.demo ?? data.demo) && p.bot && (
                       <GameButton onClick={() => setBotId(p.id)}>
                         Играть за бота
                       </GameButton>
                     )}
-                    {data.demo && p.bot && (
+                    {(room.demo ?? data.demo) && p.bot && (
                       <details>
                         <summary>Изменить профиль бота</summary>
                         <form

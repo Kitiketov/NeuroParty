@@ -37,8 +37,14 @@ export class JobQueue {
   constructor(
     public engine: Engine,
     public adapters: { text: TextRewriter; image: ImageGenerator },
-    private generation?: GenerationSettings,
+    private generation?:
+      GenerationSettings | ((room: Room) => GenerationSettings),
   ) {}
+  private settingsFor(room: Room) {
+    return typeof this.generation === "function"
+      ? this.generation(room)
+      : this.generation;
+  }
   pump() {
     if (this.stopping) return;
     for (const [id, job] of this.active) {
@@ -95,15 +101,20 @@ export class JobQueue {
   }
   private async attempt<T>(
     r: Room,
+    generation: GenerationSettings | undefined,
     stage: GenerationStage,
     signal: AbortSignal,
     call: (adapter: JobQueue["adapters"], signal: AbortSignal) => Promise<T>,
   ) {
-    const config = this.engine.config;
-    const settings = this.generation?.current;
+    const config = generation?.config ?? this.engine.config;
+    const settings = generation?.current;
     if (!settings?.revision) {
+      const adapters =
+        typeof this.generation === "function"
+          ? providers(config)
+          : this.adapters;
       return {
-        value: await abortable(call(this.adapters, signal), signal),
+        value: await abortable(call(adapters, signal), signal),
         provider: stage === "text" ? config.textProvider : config.imageProvider,
         model: stage === "text" ? config.textModel : config.imageModel,
       };
@@ -126,9 +137,7 @@ export class JobQueue {
         signal,
         AbortSignal.timeout(timeout),
       ]);
-      const adapters = providers(
-        this.generation!.adapterConfig(stage, profile),
-      );
+      const adapters = providers(generation!.adapterConfig(stage, profile));
       try {
         const value = await abortable(
           call(adapters, attemptSignal),
@@ -261,12 +270,13 @@ export class JobQueue {
     this.engine.advance(r);
     this.engine.save(r);
   }
-  private failImage(t: Turn, reason: string) {
-    if (this.generation?.canUseManual()) this.engine.requestManual(t);
+  private failImage(r: Room, t: Turn, reason: string) {
+    if (this.settingsFor(r)?.canUseManual()) this.engine.requestManual(t);
     else this.engine.fallback(t, reason);
   }
   async run(r: Room, t: Turn, stage: "text" | "image") {
-    if (stage === "image" && this.generation?.current.mode === "manual") {
+    const generation = this.settingsFor(r);
+    if (stage === "image" && generation?.current.mode === "manual") {
       this.engine.requestManual(t);
       this.engine.advance(r);
       this.engine.save(r);
@@ -274,7 +284,7 @@ export class JobQueue {
     }
     const c = this.engine.config,
       controller = new AbortController(),
-      custom = !!this.generation?.current.revision,
+      custom = !!generation?.current.revision,
       timeout = stage === "text" ? c.textTimeout : c.imageTimeout,
       matchId = r.match!.id;
     t.running = true;
@@ -299,17 +309,22 @@ export class JobQueue {
           value: text,
           provider,
           model,
-        } = await this.attempt(r, stage, signal, (adapter, attemptSignal) =>
-          adapter.text.rewrite(
-            {
-              prompt: t.originalPrompt!,
-              modifierId: t.modifierId!,
-              intensity: intensity(
-                roundChaos(r.match!.settings, r.match!.order.length, t.round),
-              ),
-            },
-            attemptSignal,
-          ),
+        } = await this.attempt(
+          r,
+          generation,
+          stage,
+          signal,
+          (adapter, attemptSignal) =>
+            adapter.text.rewrite(
+              {
+                prompt: t.originalPrompt!,
+                modifierId: t.modifierId!,
+                intensity: intensity(
+                  roundChaos(r.match!.settings, r.match!.order.length, t.round),
+                ),
+              },
+              attemptSignal,
+            ),
         );
         if (!valid()) return;
         t.effectivePrompt = text;
@@ -328,8 +343,13 @@ export class JobQueue {
           value: bytes,
           provider,
           model,
-        } = await this.attempt(r, stage, signal, (adapter, attemptSignal) =>
-          adapter.image.generate(t.effectivePrompt!, attemptSignal),
+        } = await this.attempt(
+          r,
+          generation,
+          stage,
+          signal,
+          (adapter, attemptSignal) =>
+            adapter.image.generate(t.effectivePrompt!, attemptSignal),
         );
         if (!valid()) return;
         await this.finishImage(r, t, bytes, valid, provider, model);
@@ -366,7 +386,7 @@ export class JobQueue {
         t.stage = "image";
         t.attempts = 0;
         t.nextAttemptAt = undefined;
-      } else this.failImage(t, e.kind);
+      } else this.failImage(r, t, e.kind);
       console.info(
         JSON.stringify({
           event: "ai_error",
@@ -388,7 +408,7 @@ export class JobQueue {
             t.modifierOutcome = "not_applied";
             t.stage = "image";
             t.attempts = 0;
-          } else this.failImage(t, "timeout");
+          } else this.failImage(r, t, "timeout");
         }
         t.running = false;
         this.engine.advance(r);

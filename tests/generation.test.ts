@@ -79,6 +79,189 @@ it("Демосервер сохраняет реальные API отдельн�
   }
 });
 
+it("Админ проверяет ключ и цену Гласны без генерации и изменения профиля", async () => {
+  const c = config();
+  const { app } = await createApp(c);
+  const entry = {
+    ...profile("glasna", "nano-banana-3"),
+    base: "https://business.glasna.ru/v1",
+  };
+  const fetcher = vi.fn(async (url: string, _init: RequestInit) =>
+    Response.json(
+      url.endsWith("/balance")
+        ? { balance_rub: 100, remaining_daily_rub: 1 }
+        : { estimated_cost_rub: 2.13, hold_rub: 2.13 },
+    ),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const url = "/api/admin/generation?profile=live";
+    const check = {
+      method: "POST" as const,
+      url: "/api/admin/generation/check-glasna?profile=live",
+    };
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/admin/login",
+      payload: { code: process.env.ADMIN_CODE || "NeuroParty" },
+    });
+    const headers = {
+      cookie: String(login.headers["set-cookie"]).split(";")[0],
+    };
+    const { apiKey, ...draft } = entry;
+    expect((await app.inject({ ...check, payload: draft })).statusCode).toBe(
+      403,
+    );
+    const saved = await app.inject({
+      method: "POST",
+      url,
+      headers,
+      payload: { revision: 0, mode: "auto", text: [], image: [entry] },
+    });
+    expect(saved.statusCode).toBe(200);
+    const response = await app.inject({ ...check, headers, payload: draft });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      balanceRub: 100,
+      estimatedCostRub: 2.13,
+      holdRub: 2.13,
+      fundsAvailable: false,
+    });
+    expect(
+      fetcher.mock.calls.map(([endpoint, options]) => [
+        endpoint,
+        options.method,
+        new Headers(options.headers).get("authorization"),
+      ]),
+    ).toEqual([
+      [entry.base + "/balance", "GET", `Bearer ${apiKey}`],
+      [entry.base + "/images/quote", "POST", `Bearer ${apiKey}`],
+    ]);
+    expect(JSON.parse(String(fetcher.mock.calls[1][1].body))).toEqual({
+      model: entry.model,
+      size: entry.size,
+      endpoint: "generations",
+      n: 1,
+    });
+    expect(response.body).not.toContain(apiKey);
+    const otherHost = await app.inject({
+      ...check,
+      headers,
+      payload: { ...draft, base: "https://other.example/v1", apiKey },
+    });
+    expect(otherHost.statusCode).toBe(400);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    fetcher.mockImplementation(async () => new Response(null, { status: 401 }));
+    const rejected = await app.inject({
+      ...check,
+      headers,
+      payload: { ...draft, id: "unsaved", apiKey: "new-key" },
+    });
+    expect(rejected.statusCode).toBe(400);
+    expect(
+      new Headers(fetcher.mock.calls[2][1].headers).get("authorization"),
+    ).toBe("Bearer new-key");
+    expect((await app.inject({ url, headers })).json()).toEqual(saved.json());
+  } finally {
+    vi.unstubAllGlobals();
+    await app.close();
+    rmSync(c.dataDir, { recursive: true, force: true });
+  }
+});
+
+it("Режим из админки сохраняется и применяется к новым матчам", async () => {
+  const c = config();
+  let running = await createApp(c);
+  let open = true;
+  const modeUrl = "/api/admin/generation/mode";
+  const png = await new MockImage().generate(
+    "Тест",
+    new AbortController().signal,
+  );
+  const fetcher = vi.fn(async () =>
+    Response.json({ data: [{ b64_json: png.toString("base64") }] }),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const { app, engine, queue } = running;
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/admin/login",
+      payload: { code: process.env.ADMIN_CODE || "NeuroParty" },
+    });
+    const headers = {
+      cookie: String(login.headers["set-cookie"]).split(";")[0],
+    };
+    const switchMode = (demo: boolean) =>
+      app.inject({ method: "POST", url: modeUrl, headers, payload: { demo } });
+    const start = () => {
+      const { room, player } = engine.create("Ведущий", 0, "Проверка");
+      engine.join(room, "Игрок 2", 1);
+      engine.join(room, "Игрок 3", 2);
+      engine.command(room, player, "start", {
+        commandId: "start",
+        expectedVersion: room.version,
+      });
+      return room;
+    };
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: modeUrl,
+          payload: { demo: false },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect((await switchMode(false)).statusCode).toBe(400);
+    const demoRoom = start();
+    const saved = await app.inject({
+      method: "POST",
+      url: "/api/admin/generation?profile=live",
+      headers,
+      payload: {
+        revision: 0,
+        mode: "auto",
+        text: [],
+        image: [profile("live-image")],
+      },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect((await switchMode(false)).json()).toEqual({ demo: false });
+    const liveRoom = start();
+    expect(engine.demoFor(demoRoom)).toBe(true);
+    expect(engine.demoFor(liveRoom)).toBe(false);
+
+    const [demoTurn] = engine.current(demoRoom);
+    engine.submit(demoTurn, "Демо");
+    queue.pump();
+    await until(() => demoTurn.status === "success");
+    expect(demoTurn.metadata?.imageProvider).toBe("mock");
+    expect(fetcher).not.toHaveBeenCalled();
+
+    expect((await switchMode(true)).json()).toEqual({ demo: true });
+    const [liveTurn] = engine.current(liveRoom);
+    engine.submit(liveTurn, "Реальный профиль");
+    queue.pump();
+    await until(() => liveTurn.status === "success");
+    expect(liveTurn.metadata?.imageModel).toBe("live-image");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect((await switchMode(false)).json()).toEqual({ demo: false });
+    await app.close();
+    open = false;
+    running = await createApp(c);
+    open = true;
+    expect((await running.app.inject("/api/config")).json().demo).toBe(false);
+    expect(running.engine.demoFor(running.engine.get(demoRoom.code))).toBe(
+      true,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+    if (open) await running.app.close();
+    rmSync(c.dataDir, { recursive: true, force: true });
+  }
+});
+
 it("Текст и изображение переключаются по своим спискам, отказ по содержанию завершает ход", async () => {
   const s = setup();
   s.c.demo = false;

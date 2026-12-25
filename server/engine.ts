@@ -34,7 +34,7 @@ export class Engine {
   globalPhrases = [...standardPhrases];
   connections = new Map<string, number>();
   onChange: (room: Room) => void = () => {};
-  canUseManual: () => boolean = () => false;
+  canUseManual: (room: Room) => boolean = () => false;
   constructor(
     public store: Store,
     public config: Config,
@@ -42,6 +42,7 @@ export class Engine {
     public rng = Math.random,
   ) {
     for (const r of store.load()) {
+      if (r.match) r.match.demo ??= config.demo;
       r.phrasePool = [...this.globalPhrases];
       this.rooms.set(r.code, r);
       for (const p of r.players) {
@@ -61,6 +62,9 @@ export class Engine {
         }
       this.save(r);
     }
+  }
+  demoFor(r: Room) {
+    return r.match?.demo ?? this.config.demo;
   }
   save(r: Room) {
     if (this.rooms.get(r.code) !== r) return;
@@ -200,7 +204,7 @@ export class Engine {
   playBots(r: Room) {
     const m = r.match;
     if (
-      !this.config.demo ||
+      !this.demoFor(r) ||
       !m?.phraseRounds ||
       r.phase !== "WRITING" ||
       this.now() >= m.deadlineAt
@@ -317,9 +321,17 @@ export class Engine {
         version();
         if (r.players.length < 3 || r.players.length > 8)
           throw new GameError("Для старта нужно от 3 до 8 игроков");
+        if (
+          !this.config.demo &&
+          r.players.some((player) => player.bot && !player.left)
+        )
+          throw new GameError(
+            "Перед реальной игрой исключите демо-ботов или создайте новую комнату",
+          );
         r.match = {
           phraseRounds: r.settings.gameMode === "phrases" ? [] : undefined,
           id: randomUUID(),
+          demo: this.config.demo,
           order: shuffled(
             r.players.map((p) => p.id),
             this.rng,
@@ -635,7 +647,7 @@ export class Engine {
         r.phase === "GENERATING" &&
         this.now() >= r.match!.generationDeadlineAt!
       ) {
-        const manual = !r.match!.manualWindow && this.canUseManual();
+        const manual = !r.match!.manualWindow && this.canUseManual(r);
         for (const t of this.current(r))
           if (!terminal(t)) {
             if (manual && t.originalPrompt) this.requestManual(t);
@@ -669,7 +681,7 @@ export class Engine {
       serverNow: this.now(),
       selfId: p.id,
       hostId: r.hostId,
-      demo: this.config.demo,
+      demo: this.demoFor(r),
       settings: m?.settings || r.settings,
       players: r.players.map((x) => ({
         id: x.id,

@@ -35,6 +35,7 @@ export type Turn = {
 };
 export type Match = {
   id: string;
+  demo?: boolean;
   order: string[];
   phraseRounds?: {
     phrase: string;

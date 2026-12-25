@@ -1,7 +1,9 @@
 import { z } from "zod";
 import {
   generationModes,
+  glasnaBase,
   providerKinds,
+  type GlasnaCheck,
   type GenerationMode,
   type GenerationSettingsView,
   type GenerationStage,
@@ -35,12 +37,78 @@ const change = z.object({
   text: z.array(profile).max(8),
   image: z.array(profile).max(8),
 });
+const glasnaCheck = profile.pick({
+  id: true,
+  base: true,
+  model: true,
+  size: true,
+  apiKey: true,
+});
+const balanceResult = z.object({
+  balance_rub: z.number(),
+  remaining_daily_rub: z.number().nullish(),
+  remaining_monthly_rub: z.number().nullish(),
+});
+const quoteResult = z.object({
+  estimated_cost_rub: z.number().nonnegative(),
+  hold_rub: z.number().nonnegative(),
+});
+
+async function glasnaResponse<T>(
+  path: string,
+  key: string,
+  schema: z.ZodType<T>,
+  body?: object,
+): Promise<T> {
+  const response = await fetch(glasnaBase + path, {
+    method: body ? "POST" : "GET",
+    headers: {
+      Authorization: `Bearer ${key}`,
+      ...(body && { "Content-Type": "application/json" }),
+    },
+    body: body && JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(6000),
+  }).catch(() => {
+    throw new GameError("Гласна не ответила. Повторите проверку позже.", 502);
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 401 || response.status === 403)
+      throw new GameError(
+        `Гласна отклонила ключ или доступ к запросу (${response.status}).`,
+        400,
+      );
+    if (
+      response.status === 400 ||
+      response.status === 404 ||
+      response.status === 422
+    )
+      throw new GameError(
+        `Гласна отклонила параметры. Проверьте модель и размер (${response.status}).`,
+        400,
+      );
+    if (response.status === 402)
+      throw new GameError(
+        "Гласна сообщила о недостатке средств на ключе.",
+        400,
+      );
+    throw new GameError(
+      `Проверка Гласны сейчас недоступна (${response.status}).`,
+      502,
+    );
+  }
+  const result = schema.safeParse(await response.json().catch(() => null));
+  if (!result.success)
+    throw new GameError("Гласна вернула неожиданный ответ на проверку.", 502);
+  return result.data;
+}
 
 export class GenerationSettings {
   current: GenerationConfiguration;
   constructor(
     private store: Store,
-    private config: Config,
+    readonly config: Config,
   ) {
     const c = config;
     const defaults: GenerationConfiguration = {
@@ -87,6 +155,41 @@ export class GenerationSettings {
       mode,
       text: text.map(redact),
       image: image.map(redact),
+    };
+  }
+  async checkGlasna(input: unknown): Promise<GlasnaCheck> {
+    const { id, apiKey, base, model, size } = glasnaCheck.parse(input);
+    if (this.config.demo || base.replace(/\/$/, "") !== glasnaBase)
+      throw new GameError(
+        "Проверка доступна для картинок Гласны в профиле реальных провайдеров",
+      );
+    const previous = this.current.image.find((entry) => entry.id === id);
+    const key =
+      apiKey ||
+      (previous?.base.replace(/\/$/, "") === glasnaBase ? previous.apiKey : "");
+    if (!key || !model || !size)
+      throw new GameError(
+        "Укажите модель, размер изображения и API-ключ Гласны",
+      );
+    const [balance, quote] = await Promise.all([
+      glasnaResponse("/balance", key, balanceResult),
+      glasnaResponse("/images/quote", key, quoteResult, {
+        model,
+        size,
+        endpoint: "generations",
+        n: 1,
+      }),
+    ]);
+    return {
+      balanceRub: balance.balance_rub,
+      estimatedCostRub: quote.estimated_cost_rub,
+      holdRub: quote.hold_rub,
+      fundsAvailable:
+        Math.min(
+          balance.balance_rub,
+          balance.remaining_daily_rub ?? Infinity,
+          balance.remaining_monthly_rub ?? Infinity,
+        ) >= quote.hold_rub,
     };
   }
   update(input: unknown) {
