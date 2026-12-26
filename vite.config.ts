@@ -5,8 +5,6 @@ export default defineConfig({
   root: "web",
   build: { outDir: "../dist/public", emptyOutDir: true },
   server: {
-    // Keep private server data (including photo references) outside Vite.
-    fs: { allow: [".", "../shared", "../node_modules"] },
     proxy: {
       "/api": "http://127.0.0.1:3000",
       "/socket.io": { target: "http://127.0.0.1:3000", ws: true },
