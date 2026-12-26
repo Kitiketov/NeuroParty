@@ -44,8 +44,6 @@ jobs:
       - name: Deploy via SSH
         shell: bash
         env:
-          IVAN_PORTRAIT: ${{ secrets.IVAN_PORTRAIT_WEBP }}
-          IVAN_SMILE: ${{ secrets.IVAN_SMILE_WEBP }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER }}
@@ -63,17 +61,9 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/deploy_key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
 
-          # Optional one-time import. Only the SSH stream carries these files.
-          mkdir "$ssh_dir/references"
-          if [[ -n "$IVAN_PORTRAIT" || -n "$IVAN_SMILE" ]]; then
-            : "${IVAN_PORTRAIT:?Both portraits are required}" "${IVAN_SMILE:?Both portraits are required}"
-            printf '%s' "$IVAN_PORTRAIT" | base64 --decode > "$ssh_dir/references/ivan.webp"
-            printf '%s' "$IVAN_SMILE" | base64 --decode > "$ssh_dir/references/ivan-smile.webp"
-          fi
-          unset IVAN_PORTRAIT IVAN_SMILE
           cp compose.yaml "$ssh_dir/compose.yaml"
           docker save neuroparty-app:latest | gzip -1 > "$ssh_dir/image.tar.gz"
-          tar -c -C "$ssh_dir" compose.yaml image.tar.gz references | ssh -T \
+          tar -c -C "$ssh_dir" compose.yaml image.tar.gz | ssh -T \
             -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
             -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_dir/known_hosts" \
             -i "$ssh_dir/deploy_key" -p "$DEPLOY_PORT" -l "$DEPLOY_USER" -- "$DEPLOY_HOST" '
@@ -92,9 +82,4 @@ jobs:
               export BIND_ADDRESS=127.0.0.1
               docker load --input image.tar.gz
               docker compose -p neuroparty up --no-build --pull never --wait --wait-timeout 120
-              if [ -f references/ivan.webp ]; then
-                for file in ivan.webp ivan-smile.webp; do
-                  docker compose -p neuroparty exec -T app node dist/server/install-reference.js "$file" < "references/$file"
-                done
-              fi
             '
