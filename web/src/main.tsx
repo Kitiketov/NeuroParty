@@ -27,6 +27,7 @@ import "./game-support.css";
 
 async function api(path: string, body?: unknown, timeout = 8000) {
   const binary = body instanceof Blob;
+  const signal = AbortSignal.timeout(timeout);
   const res = await fetch(`/api${path}`, {
     method: body ? "POST" : "GET",
     headers: body
@@ -37,11 +38,26 @@ async function api(path: string, body?: unknown, timeout = 8000) {
         }
       : undefined,
     body: binary ? body : body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(timeout),
+    signal,
+  }).catch((error) => {
+    if (!binary) throw error;
+    throw new Error(
+      signal.aborted
+        ? "Сервер не подтвердил загрузку вовремя. Если задание ещё в очереди, попробуйте снова."
+        : "Не удалось отправить файл. Проверьте подключение и попробуйте снова.",
+    );
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Не удалось связаться с сервером");
-  return data;
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    if (typeof data?.error === "string" && data.error)
+      throw new Error(data.error);
+    throw new Error(
+      binary
+        ? `Сервер отклонил загрузку (HTTP ${res.status}).`
+        : "Не удалось связаться с сервером",
+    );
+  }
+  return res.json();
 }
 async function copyText(value: string) {
   try {

@@ -523,18 +523,20 @@ function ManualTask({
   task,
   api,
   copyText,
-  refresh,
+  onComplete,
 }: {
   task: ManualGeneration;
   api: AdminApi;
   copyText: (value: string) => Promise<boolean>;
-  refresh: () => Promise<void>;
+  onComplete: (upload: boolean) => void;
 }) {
   const [file, setFile] = useState<File>();
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<"upload" | "skip">();
+  const busy = action !== undefined;
   const [dragging, setDragging] = useState(false);
   const [reading, setReading] = useState(false);
   const dragDepth = useRef(0);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const link = "/admin/generation/" + task.roomCode + "/" + task.id;
@@ -588,20 +590,20 @@ function ManualTask({
       setError("Выберите изображение до 10 МБ");
       return;
     }
-    setBusy(true);
+    setAction(upload ? "upload" : "skip");
     setError("");
     try {
       await api(
         link + (upload ? "/upload" : "/skip"),
         upload ? file : {},
-        30_000,
+        upload ? 90_000 : 30_000,
       );
-      await refresh();
     } catch (e) {
       setError((e as Error).message);
-    } finally {
-      setBusy(false);
+      setAction(undefined);
+      return;
     }
+    onComplete(upload);
   };
   return (
     <li className="admin-manual-task">
@@ -638,7 +640,6 @@ function ManualTask({
         Скопировать промпт
       </GameButton>
       {notice && <p role="status">{notice}</p>}
-      {error && <GameNotice alert>{error}</GameNotice>}
       <form
         className="admin-manual-form"
         onSubmit={(event) => {
@@ -688,31 +689,41 @@ function ManualTask({
           }}
         >
           <strong>Перетащите или вставьте картинку</strong>
-          <p>Ctrl+V или ⌘V · PNG, JPEG или WebP до 10 МБ</p>
+          <p>Ctrl+V или ⌘V · PNG, JPEG или WebP до 10 МБ и 4096 × 4096</p>
           <div className="admin-actions">
             {typeof navigator.clipboard?.read === "function" && (
               <GameButton
                 disabled={busy || reading}
                 onClick={() => void readClipboard()}
               >
-                Вставить из буфера
+                {reading ? "Читаем буфер…" : "Вставить из буфера"}
               </GameButton>
             )}
-            <label className="game-field">
-              <span>Выбрать файл</span>
-              <input
-                type="file"
-                accept={imageAccept}
-                disabled={busy || reading}
-                onChange={(event) => {
-                  const image = event.target.files?.[0];
-                  if (image) selectImage(image);
-                  event.target.value = "";
-                }}
-              />
-            </label>
+            <GameButton
+              disabled={busy || reading}
+              onClick={() => fileInput.current?.click()}
+            >
+              Выбрать файл
+            </GameButton>
+            <input
+              ref={fileInput}
+              hidden
+              type="file"
+              accept={imageAccept}
+              disabled={busy || reading}
+              onChange={(event) => {
+                const image = event.target.files?.[0];
+                if (image) selectImage(image);
+                event.target.value = "";
+              }}
+            />
           </div>
-          {file && <p role="status">Готово к загрузке · {file.name}</p>}
+          {file && (
+            <p role="status">
+              {action === "upload" ? "Отправляем в игру" : "Выбран файл"} ·{" "}
+              {file.name}
+            </p>
+          )}
         </div>
         <div className="admin-actions">
           <GameButton
@@ -720,15 +731,16 @@ function ManualTask({
             tone="primary"
             disabled={busy || reading || !file}
           >
-            Загрузить в игру
+            {action === "upload" ? "Загружаем…" : "Загрузить в игру"}
           </GameButton>
           <GameButton
             disabled={busy || reading}
             onClick={() => void complete(false)}
           >
-            Пропустить
+            {action === "skip" ? "Пропускаем…" : "Пропустить"}
           </GameButton>
         </div>
+        {error && <GameNotice alert>{error}</GameNotice>}
       </form>
     </li>
   );
@@ -745,12 +757,14 @@ export function ManualGenerationQueue({
   copyText: (value: string) => Promise<boolean>;
   refresh: () => Promise<void>;
 }) {
+  const [result, setResult] = useState("");
   return (
     <section
       className="admin-section admin-generation"
       aria-label="Ручная очередь"
     >
       <h2>Ручная очередь</h2>
+      {result && <GameNotice>{result}</GameNotice>}
       {tasks.length ? (
         <ul className="admin-manual-tasks">
           {tasks.map((task) => (
@@ -759,7 +773,14 @@ export function ManualGenerationQueue({
               task={task}
               api={api}
               copyText={copyText}
-              refresh={refresh}
+              onComplete={(upload) => {
+                setResult(
+                  `${task.roomCode}, раунд ${task.round}, цепочка ${task.chain}. ` +
+                    (upload ? "Картинка загружена в игру." : "Задание пропущено."),
+                );
+                // Опрос админки обновит очередь, если этот запрос не пройдёт.
+                void refresh().catch(() => {});
+              }}
             />
           ))}
         </ul>

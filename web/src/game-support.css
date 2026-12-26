@@ -202,10 +202,6 @@
   color: var(--game-text);
   font: inherit;
 }
-.admin-manual-form input[type="file"] {
-  block-size: auto;
-  padding: 10px;
-}
 .admin-image-drop {
   display: grid;
   min-inline-size: 0;
@@ -220,13 +216,6 @@
 .admin-image-drop[data-dragging="true"] {
   outline: 2px solid var(--game-accent);
   outline-offset: 2px;
-}
-.admin-image-drop input[type="file"] {
-  max-inline-size: 100%;
-}
-.admin-manual-form input::file-selector-button {
-  margin-inline-end: 8px;
-  font: inherit;
 }
 .admin-panel .admin-room-row {
   align-items: center;
