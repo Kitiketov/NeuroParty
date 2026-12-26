@@ -297,16 +297,83 @@
   overflow-wrap: anywhere;
 }
 .phrase-panel h2,
-.phrase-guess {
+.phrase-guess,
+.phrase-rating,
+.phrase-guess-list {
   overflow-wrap: anywhere;
 }
 .phrase-guess {
   margin-block: 0 1rem;
 }
-.phrase-feedback {
+.phrase-rating {
+  --phrase-temperature: linear-gradient(90deg, #64a9ff, #b8a0f6 40%, #ffbc6a 68%, #f86164);
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  max-inline-size: 36rem;
+  margin-block-end: 1rem;
+}
+.phrase-rating-labels {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 0.75rem;
+  inline-size: 100%;
+  font-weight: 800;
+}
+.phrase-rating-slider {
+  appearance: none;
+  inline-size: 100%;
+  block-size: 2.75rem;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.phrase-rating-slider:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.phrase-rating-slider:focus-visible {
+  outline: 2px solid var(--game-text);
+  outline-offset: 3px;
+  border-radius: 8px;
+}
+.phrase-rating-slider::-webkit-slider-runnable-track {
+  block-size: 0.75rem;
+  border-radius: 99px;
+  background: var(--phrase-temperature);
+}
+.phrase-rating-slider::-moz-range-track {
+  block-size: 0.75rem;
+  border-radius: 99px;
+  background: var(--phrase-temperature);
+}
+.phrase-rating-slider::-webkit-slider-thumb {
+  appearance: none;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  margin-block-start: -0.375rem;
+  border: 2px solid #231731;
+  border-radius: 50%;
+  background: #fff;
+}
+.phrase-rating-slider::-moz-range-thumb {
+  box-sizing: border-box;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border: 2px solid #231731;
+  border-radius: 50%;
+  background: #fff;
+}
+@media (forced-colors: active) {
+  .phrase-rating-slider {
+    appearance: auto;
+  }
+}
+.phrase-guess-feed {
+  display: grid;
+  gap: 0.5rem;
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--game-line);
 }
 .phrase-guess-history summary {
   cursor: pointer;
@@ -314,12 +381,22 @@
   padding-block: 0.5rem;
   font-weight: 800;
 }
-.phrase-guess-history ol {
+.phrase-guess-list {
   display: grid;
   gap: 0.5rem;
-  margin-block: 0.25rem 0.75rem;
-  padding-inline-start: 1.5rem;
-  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.phrase-guess-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  padding-block: 0.5rem;
+  border-block-end: 1px solid var(--game-line);
+}
+.phrase-guess-score {
+  font-variant-numeric: tabular-nums;
 }
 .phrase-images {
   display: grid;

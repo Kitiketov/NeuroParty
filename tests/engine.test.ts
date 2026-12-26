@@ -366,36 +366,65 @@ it("Фразы и картинки скрыты до угадывания, до�
     expect(() =>
       s.cmd(
         "gradeGuess",
-        { ...args(), guessId: pending.id, feedback: "exact" },
+        { ...args(), guessId: pending.id, feedback: 100 },
         guesser,
       ),
     ).toThrow("автор картинки");
+    for (const feedback of [-1, 101, 50.5, "hot"]) {
+      expect(() =>
+        s.cmd(
+          "gradeGuess",
+          { ...args(), guessId: pending.id, feedback },
+          author,
+        ),
+      ).toThrow("целое число от 0 до 100");
+    }
     s.cmd(
       "gradeGuess",
-      { ...args(), guessId: pending.id, feedback: "hot" },
+      { ...args(), guessId: pending.id, feedback: 0 },
       author,
     );
-    expect(view(guesser).guesses?.[0].feedback).toBe("hot");
+    expect(view(guesser).guesses?.[0].feedback).toBe(0);
+    expect(view(other).guesses).toEqual([{ ...pending, feedback: 0 }]);
+    expect(() =>
+      s.cmd(
+        "gradeGuess",
+        { ...args(), guessId: pending.id, feedback: 100 },
+        author,
+      ),
+    ).toThrow("уже недоступна");
     s.cmd("guess", { ...args(), prompt: "Новый вариант" }, guesser);
     expect(view(guesser).guesses?.map((guess) => guess.feedback)).toEqual([
-      "hot",
+      0,
       undefined,
     ]);
+    expect(view(other).guesses?.map((guess) => guess.feedback)).toEqual([0]);
+    s.cmd(
+      "gradeGuess",
+      { ...args(), guessId: view(author).guesses!.at(-1)!.id, feedback: 99 },
+      author,
+    );
+    expect(m.round).toBe(1);
+    expect(view(other).guesses?.map((guess) => guess.feedback)).toEqual([
+      0, 99,
+    ]);
     expect(view(other).history).toHaveLength(0);
+    s.cmd("guess", { ...args(), prompt: "Точное попадание" }, guesser);
     s.cmd(
       "gradeGuess",
       {
         ...args(),
         guessId: view(author).guesses!.at(-1)!.id,
-        feedback: "exact",
+        feedback: 100,
       },
       author,
     );
     expect(m.round).toBe(2);
     expect(view(guesser).history[0].winner).toBe(guesser.id);
     expect(view(other).history[0].guesses).toMatchObject([
-      { text: pending.text, feedback: "hot" },
-      { text: "Новый вариант", feedback: "exact" },
+      { text: pending.text, feedback: 0 },
+      { text: "Новый вариант", feedback: 99 },
+      { text: "Точное попадание", feedback: 100 },
     ]);
     s.cmd("guess", { ...args(), prompt: "Последняя попытка" }, other);
     s.setTime(m.deadlineAt);

@@ -251,12 +251,12 @@ export class Engine {
       prompt: displayPhrase(round.phrase),
     };
     if (m.phraseStage === "guess" && explain) {
-      const guess = round.guesses?.find((g) => !g.feedback);
+      const guess = round.guesses?.find((g) => g.feedback === undefined);
       if (guess)
         this.command(r, explain, "gradeGuess", {
           ...args,
           guessId: guess.id,
-          feedback: matchesPhrase(round.phrase, guess.text) ? "exact" : "cold",
+          feedback: matchesPhrase(round.phrase, guess.text) ? 100 : 0,
         });
       return;
     }
@@ -613,14 +613,19 @@ export class Engine {
       if (speaker !== p.id)
         throw new GameError("Оценку даёт автор картинки", 403);
       const { feedback } = b;
-      if (feedback !== "hot" && feedback !== "cold" && feedback !== "exact")
-        throw new GameError("Выберите оценку");
+      if (
+        typeof feedback !== "number" ||
+        !Number.isInteger(feedback) ||
+        feedback < 0 ||
+        feedback > 100
+      )
+        throw new GameError("Выберите целое число от 0 до 100");
       const guess = round.guesses?.find(
-        (g) => g.id === b.guessId && !g.feedback,
+        (g) => g.id === b.guessId && g.feedback === undefined,
       );
       if (!guess) throw new GameError("Догадка уже недоступна", 409);
       guess.feedback = feedback;
-      if (feedback === "exact") {
+      if (feedback === 100) {
         round.winner = guess.playerId;
         this.endPhraseRound(r);
       }
@@ -630,7 +635,7 @@ export class Engine {
     if (!text || text.length > 300)
       throw new GameError("Введите от 1 до 300 символов");
     const guesses = (round.guesses ??= []);
-    if (guesses.some((g) => g.playerId === p.id && !g.feedback))
+    if (guesses.some((g) => g.playerId === p.id && g.feedback === undefined))
       throw new GameError("Дождитесь оценки предыдущей догадки", 409);
     guesses.push({ id: randomUUID(), playerId: p.id, text });
   }
@@ -942,7 +947,10 @@ export class Engine {
           images: images(m.round),
           pending: turns.some((t) => t.status === "pending"),
           guesses: round.guesses?.filter(
-            (g) => speaker === p.id || g.playerId === p.id,
+            (g) =>
+              g.feedback !== undefined ||
+              speaker === p.id ||
+              g.playerId === p.id,
           ),
           history: m.phraseRounds
             .slice(0, r.phase === "FINISHED" ? m.round : m.round - 1)

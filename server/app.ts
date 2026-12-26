@@ -71,7 +71,7 @@ const command = z
     roundId: z.string().uuid().optional(),
     prompt: z.string().optional(),
     guessId: z.string().uuid().optional(),
-    feedback: z.enum(["hot", "cold", "exact"]).optional(),
+    feedback: z.number().int().min(0).max(100).optional(),
     writeSeconds: z.number().optional(),
     modifierMode: z.string().optional(),
     gameMode: z.enum(["chaos", "classic", "phrases"]).optional(),

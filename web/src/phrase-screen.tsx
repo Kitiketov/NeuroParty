@@ -1,37 +1,110 @@
+import { useId, useState } from "react";
 import { GameButton, TextField } from "./game-ui.js";
 import { phraseImageLimit } from "../../shared/types.js";
 import type { GuessFeedback, PhraseGuess, State } from "../../shared/types.js";
 
-const feedbackLabels: Record<GuessFeedback, string> = {
+const feedbackLabels = {
   hot: "Горячо",
   cold: "Холодно",
   exact: "Точно",
-};
+} as const;
+
+function feedbackText(feedback: GuessFeedback | undefined) {
+  if (typeof feedback === "number") return `${feedback} из 100`;
+  return feedback === undefined ? "Без оценки" : feedbackLabels[feedback];
+}
+
+function GuessList({
+  guesses,
+  players,
+}: {
+  guesses: PhraseGuess[];
+  players: State["players"];
+}) {
+  return (
+    <ul className="phrase-guess-list">
+      {guesses.map(({ id, playerId, text, feedback }) => (
+        <li key={id}>
+          <span>
+            <strong>{players.find((p) => p.id === playerId)?.nickname}</strong>{" "}
+            · «{text}»
+          </span>
+          <strong className="phrase-guess-score">
+            {feedbackText(feedback)}
+          </strong>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function GuessHistory({
   guesses,
   players,
-  title = "История догадок",
 }: {
   guesses?: PhraseGuess[];
   players: State["players"];
-  title?: string;
 }) {
   if (!guesses?.length) return null;
   return (
     <details className="phrase-guess-history">
-      <summary>
-        {title} ({guesses.length})
-      </summary>
-      <ol>
-        {guesses.map(({ id, playerId, text, feedback }) => (
-          <li key={id}>
-            <strong>{players.find((p) => p.id === playerId)?.nickname}</strong>{" "}
-            · «{text}» · {feedback ? feedbackLabels[feedback] : "Без оценки"}
-          </li>
-        ))}
-      </ol>
+      <summary>История догадок ({guesses.length})</summary>
+      <GuessList guesses={guesses} players={players} />
     </details>
+  );
+}
+
+function GuessRating({
+  guess,
+  nickname,
+  disabled,
+  onRate,
+}: {
+  guess: PhraseGuess;
+  nickname?: string;
+  disabled: boolean;
+  onRate: (value: number) => void;
+}) {
+  const [value, setValue] = useState(50);
+  const labelId = useId();
+  const guessId = useId();
+  return (
+    <form
+      className="phrase-rating"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!disabled) onRate(value);
+      }}
+    >
+      <p id={guessId}>
+        <strong>{nickname}</strong> · «{guess.text}»
+      </p>
+      <div className="phrase-rating-labels">
+        <label id={labelId} htmlFor={`${labelId}-slider`}>
+          Близость догадки
+        </label>
+        <output htmlFor={`${labelId}-slider`}>{value} из 100</output>
+      </div>
+      <input
+        id={`${labelId}-slider`}
+        className="phrase-rating-slider"
+        type="range"
+        min={0}
+        max={100}
+        step={1}
+        value={value}
+        aria-labelledby={`${labelId} ${guessId}`}
+        disabled={disabled}
+        onChange={(event) => setValue(event.currentTarget.valueAsNumber)}
+      />
+      <div className="phrase-rating-labels" aria-hidden="true">
+        <span>0 · Холодно</span>
+        <span>100 · Горячо</span>
+      </div>
+      <GameButton tone="primary" type="submit" disabled={disabled}>
+        Отправить оценку
+      </GameButton>
+    </form>
   );
 }
 
@@ -60,7 +133,13 @@ export function PhraseScreen({
   const { stage, preparation, guesses = [] } = phraseGame;
   const author = state.selfId === phraseGame.speaker;
   const speaker = state.players.find((p) => p.id === phraseGame.speaker);
-  const ownGuess = guesses.findLast((g) => g.playerId === state.selfId);
+  const pendingGuesses = guesses.filter(
+    (guess) => guess.feedback === undefined,
+  );
+  const ownPendingGuess = pendingGuesses.find(
+    (g) => g.playerId === state.selfId,
+  );
+  const ratedGuesses = guesses.filter((guess) => guess.feedback !== undefined);
   const canAct = connected && !busy && seconds > 0;
   const turn = { matchId: state.matchId, roundId: state.roundId };
   const pictures = (ids: string[]) => (
@@ -169,74 +248,50 @@ export function PhraseScreen({
           {pictures(phraseGame.images)}
           {author ? (
             <>
-              <p>Оцените догадки игроков.</p>
+              <p>Оцените близость догадки. Оценка 100 завершает раунд.</p>
               <div aria-live="polite">
-                {!guesses.length && <p>Ждём первую догадку.</p>}
-                {guesses
-                  .filter((guess) => !guess.feedback)
-                  .map((guess) => (
-                    <article className="phrase-guess" key={guess.id}>
-                      <p>
-                        <strong>
-                          {
-                            state.players.find((p) => p.id === guess.playerId)
-                              ?.nickname
-                          }
-                        </strong>{" "}
-                        · {guess.text}
-                      </p>
-                      <div
-                        className="phrase-feedback"
-                        role="group"
-                        aria-label={`Оценка догадки «${guess.text}»`}
-                      >
-                        {(["hot", "cold", "exact"] as const).map((feedback) => (
-                          <GameButton
-                            key={feedback}
-                            tone={
-                              feedback === "exact" ? "primary" : "secondary"
-                            }
-                            disabled={!canAct}
-                            onClick={() =>
-                              void act("gradeGuess", {
-                                ...turn,
-                                guessId: guess.id,
-                                feedback,
-                              })
-                            }
-                          >
-                            {feedbackLabels[feedback]}
-                          </GameButton>
-                        ))}
-                      </div>
-                    </article>
-                  ))}
+                {!pendingGuesses.length && <p>Ждём догадку.</p>}
+                {pendingGuesses.map((guess) => (
+                  <GuessRating
+                    key={guess.id}
+                    guess={guess}
+                    nickname={
+                      state.players.find((p) => p.id === guess.playerId)
+                        ?.nickname
+                    }
+                    disabled={!canAct}
+                    onRate={(feedback) =>
+                      void act("gradeGuess", {
+                        ...turn,
+                        guessId: guess.id,
+                        feedback,
+                      })
+                    }
+                  />
+                ))}
               </div>
-              <GuessHistory
-                guesses={guesses.filter((guess) => guess.feedback)}
-                players={state.players}
-              />
             </>
           ) : (
             <>
               <p>Догадки оценивает {speaker?.nickname}.</p>
-              {ownGuess && (
+              {ownPendingGuess && (
                 <p className="phrase-guess" role="status">
-                  «{ownGuess.text}» ·{" "}
-                  {ownGuess.feedback
-                    ? feedbackLabels[ownGuess.feedback]
-                    : "Ждём оценки автора"}
+                  «{ownPendingGuess.text}» · Ждём оценки автора
                 </p>
               )}
-              {(!ownGuess || ownGuess.feedback) &&
-                form("guess", "Отправить догадку")}
-              <GuessHistory
-                guesses={guesses.slice(0, -1)}
-                players={state.players}
-                title="Мои прошлые догадки"
-              />
+              {!ownPendingGuess && form("guess", "Отправить догадку")}
             </>
           )}
+          <section className="phrase-guess-feed">
+            <h3>Общая лента догадок</h3>
+            <div aria-live="polite">
+              {ratedGuesses.length ? (
+                <GuessList guesses={ratedGuesses} players={state.players} />
+              ) : (
+                <p>Здесь появятся оценённые догадки.</p>
+              )}
+            </div>
+          </section>
         </>
       )}
       {!stage && state.phase === "WRITING" && (
@@ -308,7 +363,10 @@ export function PhraseScreen({
           <p>
             {h.winner
               ? "Угадал игрок " +
-                state.players.find((p) => p.id === h.winner)?.nickname
+                state.players.find((p) => p.id === h.winner)?.nickname +
+                (h.guesses?.some((guess) => guess.feedback === 100)
+                  ? " · 100 из 100"
+                  : "")
               : h.skipped
                 ? "Картинка не готова"
                 : "Время вышло"}

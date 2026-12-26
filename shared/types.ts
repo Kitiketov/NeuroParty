@@ -50,7 +50,7 @@ export type RevealTurn = {
   imageId?: string;
   auto: boolean;
 };
-export type GuessFeedback = "hot" | "cold" | "exact";
+export type GuessFeedback = number | "hot" | "cold" | "exact";
 export type PhraseGuess = {
   id: string;
   playerId: string;
