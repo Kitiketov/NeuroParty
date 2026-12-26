@@ -1,7 +1,8 @@
 import { GameButton, GameNotice, TextField } from "./game-ui.js";
 import { useEffect, useState } from "react";
-import type { State } from "../../shared/types.js";
+import { imagePromptLimit, type State } from "../../shared/types.js";
 import { commandId } from "./command-id.js";
+import { PhraseScreen } from "./phrase-screen.js";
 
 export function BotSeat({
   api,
@@ -47,6 +48,26 @@ export function BotSeat({
     guess = game && game.speaker !== id;
   const images =
     game?.images || (task?.inputImageId ? [task.inputImageId] : []);
+  const play = async (type: string, body: Record<string, unknown> = {}) => {
+    if (busy) return false;
+    setBusy(true);
+    setError("");
+    try {
+      accept(
+        await api(path + "/play", { type, commandId: commandId(), ...body }),
+      );
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const seconds = Math.max(
+    0,
+    Math.ceil(((view?.deadlineAt || 0) - (view?.serverNow || 0)) / 1000),
+  );
   return (
     <section className="game-panel bot-seat">
       <GameButton onClick={close}>Закончить управление ботом</GameButton>
@@ -61,17 +82,22 @@ export function BotSeat({
             <p>Бот ждёт начала игры.</p>
           ) : view.pausedAt !== undefined ? (
             <p>Игра на паузе.</p>
+          ) : game?.stage ? (
+            <PhraseScreen
+              state={view}
+              seconds={seconds}
+              connected
+              busy={busy}
+              host={false}
+              act={play}
+              imageSrc={(img) => "/api" + path + "/image/" + img}
+            />
           ) : view.phase !== "WRITING" ? (
             <p>Сейчас ход не требуется.</p>
           ) : (
             <>
               <p>
-                Раунд {view.roundNumber} из {view.roundCount} ·{" "}
-                {Math.max(
-                  0,
-                  Math.ceil(((view.deadlineAt || 0) - view.serverNow) / 1000),
-                )}{" "}
-                с
+                Раунд {view.roundNumber} из {view.roundCount} · {seconds} с
               </p>
               {game?.phrase && <h4>Фраза: {game.phrase}</h4>}
               {task?.modifier && (
@@ -100,24 +126,14 @@ export function BotSeat({
                     const input = e.currentTarget.elements.namedItem(
                       "prompt",
                     ) as HTMLInputElement;
-                    setBusy(true);
-                    setError("");
-                    try {
-                      accept(
-                        await api(path + "/play", {
-                          type: guess ? "guess" : "submit",
-                          matchId: view.matchId,
-                          roundId: view.roundId,
-                          commandId: commandId(),
-                          prompt: input.value,
-                        }),
-                      );
+                    if (
+                      await play(guess ? "guess" : "submit", {
+                        matchId: view.matchId,
+                        roundId: view.roundId,
+                        prompt: input.value,
+                      })
+                    )
                       input.value = "";
-                    } catch (e) {
-                      setError((e as Error).message);
-                    } finally {
-                      setBusy(false);
-                    }
                   }}
                 >
                   <TextField
@@ -130,7 +146,18 @@ export function BotSeat({
                     }
                     required
                     name="prompt"
-                    maxLength={300}
+                    maxLength={game ? 300 : undefined}
+                    onChange={
+                      game
+                        ? undefined
+                        : ({ currentTarget }) => {
+                            const characters = [...currentTarget.value];
+                            if (characters.length > imagePromptLimit)
+                              currentTarget.value = characters
+                                .slice(0, imagePromptLimit)
+                                .join("");
+                          }
+                    }
                   />
                   <GameButton
                     tone="primary"

@@ -4,6 +4,7 @@ import { createApp } from "../server/app.js";
 import { Engine } from "../server/engine.js";
 import { config, setup } from "./helpers.js";
 import { standardPhrases } from "../server/phrases.js";
+import type { Player } from "../server/model.js";
 
 it("Админ управляет комнатами, временем и фразами, сброс удаляет игровые данные", async () => {
   const c = config(),
@@ -73,7 +74,7 @@ it("Админ управляет комнатами, временем и фра
     rmSync(c.dataDir, { recursive: true, force: true });
   }
 });
-it("Пятая подсказка отклоняется, в новом раунде лимит доступен снова", () => {
+it("Игрок готов после двух картинок или ручного завершения с одной", () => {
   const s = setup();
   try {
     s.cmd("settings", {
@@ -82,28 +83,47 @@ it("Пятая подсказка отклоняется, в новом раун
       modifierMode: "individual",
     });
     s.cmd("start");
-    const m = s.room.match!,
-      p = s.room.players.find((p) => p.id === m.order[0])!;
-    const submit = () =>
-      s.cmd(
-        "submit",
-        { matchId: m.id, roundId: m.roundId, prompt: "Промпт" },
-        p,
+    const m = s.room.match!;
+    const args = () => ({ matchId: m.id, roundId: m.roundId });
+    const submit = (p: Player, prompt = "Чёрно-белый рисунок на стене") =>
+      s.cmd("submit", { ...args(), prompt }, p);
+    const author = s.room.players.find((p) => p.id === m.order[0])!;
+    const exact = s.engine.view(s.room, author).phraseGame!.phrase!;
+    expect(() => submit(author, exact)).toThrow("Добавьте детали сцены");
+    expect(m.turns[0].status).toBe("waiting");
+    for (const [i, p] of s.room.players.entries()) {
+      submit(p);
+      expect(() => submit(p)).toThrow("уже отправлен");
+      expect(() => s.cmd("finishPhrasePrep", args(), p)).toThrow(
+        "Дождитесь картинки",
       );
-    for (let i = 0; i < 4; i++) {
-      submit();
-      const turn = m.turns.at(-1)!;
+      const turn = m.turns.find((t) => t.playerId === p.id)!;
       turn.status = "success";
       turn.outputImageId = String(i);
     }
-    expect(submit).toThrow("четыре");
-    s.engine.endPhraseRound(s.room);
-    s.cmd(
-      "submit",
-      { matchId: m.id, roundId: m.roundId, prompt: "Новый промпт" },
-      s.room.players.find((p) => p.id === m.order[1])!,
-    );
-    expect(s.engine.current(s.room)).toHaveLength(1);
+    s.engine.advance(s.room);
+    expect(m.phraseStage).toBe("prepare");
+    for (const p of s.room.players.filter((p) => p !== author)) {
+      s.cmd("finishPhrasePrep", args(), p);
+      expect(() => submit(p)).toThrow("завершена");
+    }
+    submit(author, "Сцена на закате");
+    const second = m.turns.at(-1)!;
+    expect(second.playerId).toBe(author.id);
+    expect(second.round).toBe(1);
+    second.status = "fallback";
+    submit(author, "Сцена под дождём");
+    expect(m.turns.at(-1)).toBe(second);
+    second.status = "success";
+    second.outputImageId = "second";
+    const guesser = s.room.players.find((p) => p !== author)!;
+    expect(s.engine.canSeeImage(s.room, guesser, "second")).toBe(false);
+    expect(() => submit(author)).toThrow("завершена");
+    s.engine.advance(s.room);
+    expect(m.phraseStage).toBe("guess");
+    expect(() => submit(s.player)).toThrow("завершилась");
+    expect(s.engine.current(s.room)).toHaveLength(2);
+    expect(s.engine.canSeeImage(s.room, guesser, "second")).toBe(true);
   } finally {
     s.close();
   }

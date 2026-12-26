@@ -14,8 +14,11 @@ type ShareKind = "code" | "link";
 
 function PlayerRow({ player, room }: { player: Player; room: State }) {
   const self = player.id === room.selfId;
+  const phraseStage = room.phraseGame?.stage;
   const explaining =
-    room.phase === "WRITING" && room.phraseGame?.speaker === player.id;
+    phraseStage !== "prepare" &&
+    room.phase === "WRITING" &&
+    room.phraseGame?.speaker === player.id;
   const ready = !room.phraseGame && player.submitted;
   const role = explaining
     ? room.phraseGame?.pending
@@ -29,9 +32,11 @@ function PlayerRow({ player, room }: { player: Player; room: State }) {
           ? "Ведущий"
           : ready
             ? "Промпт принят"
-            : room.phase === "WRITING"
-              ? "Пишет промпт"
-              : "В игре";
+            : room.phase !== "WRITING"
+              ? "В игре"
+              : phraseStage === "guess"
+                ? "Угадывает"
+                : "Пишет промпт";
 
   return (
     <li

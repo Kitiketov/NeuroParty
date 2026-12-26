@@ -229,11 +229,13 @@ function App() {
       });
       if (type === "leave") reset();
       else accept(s);
+      return true;
     } catch (e) {
       setError((e as Error).message);
       void api(`/rooms/${state.code}/state`)
         .then(accept)
         .catch(() => {});
+      return false;
     } finally {
       setBusy(false);
     }
@@ -424,7 +426,7 @@ function App() {
                     </GameButton>
                   }
                 >
-                  {state.phase === "WRITING"
+                  {state.phase === "WRITING" && !state.phraseGame
                     ? "Черновик сохранён. Таймер раунда продолжает идти."
                     : "Прогресс сохранён."}
                 </GameNotice>

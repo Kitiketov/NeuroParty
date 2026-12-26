@@ -11,6 +11,8 @@ export const avatars = [
   "🌸",
 ] as const;
 export const timers = [30, 60, 90, 120, 180] as const;
+export const imagePromptLimit = 600;
+export const phraseImageLimit = 2;
 export type Settings = {
   writeSeconds: number;
   modifierMode: "individual" | "shared";
@@ -48,6 +50,13 @@ export type RevealTurn = {
   imageId?: string;
   auto: boolean;
 };
+export type GuessFeedback = "hot" | "cold" | "exact";
+export type PhraseGuess = {
+  id: string;
+  playerId: string;
+  text: string;
+  feedback?: GuessFeedback;
+};
 export type State = {
   pausedAt?: number;
   theme?: Theme;
@@ -79,15 +88,25 @@ export type State = {
   submittedCount: number;
   resolvedCount: number;
   phraseGame?: {
+    stage?: "prepare" | "guess";
     speaker: string;
     phrase?: string;
     images: string[];
     pending: boolean;
+    preparation?: {
+      ready: number;
+      total: number;
+      failed: boolean;
+      done: boolean;
+    };
+    guesses?: PhraseGuess[];
     history: {
       speaker: string;
       phrase: string;
       winner?: string;
+      skipped?: boolean;
       images: string[];
+      guesses?: PhraseGuess[];
     }[];
   };
   ownTask?: {

@@ -57,6 +57,8 @@ const command = z
       "start",
       "submit",
       "guess",
+      "gradeGuess",
+      "finishPhrasePrep",
       "next",
       "nextChain",
       "return",
@@ -67,7 +69,9 @@ const command = z
     expectedVersion: z.number().int().optional(),
     matchId: z.string().uuid().optional(),
     roundId: z.string().uuid().optional(),
-    prompt: z.string().max(600).optional(),
+    prompt: z.string().optional(),
+    guessId: z.string().uuid().optional(),
+    feedback: z.enum(["hot", "cold", "exact"]).optional(),
     writeSeconds: z.number().optional(),
     modifierMode: z.string().optional(),
     gameMode: z.enum(["chaos", "classic", "phrases"]).optional(),
@@ -376,7 +380,7 @@ export async function createApp(config: Config) {
   app.post("/api/admin/:code/bots/:id/play", async (req) => {
     const { room, bot } = botSeat(req.params);
     const b = command.parse(req.body);
-    if (b.type !== "submit" && b.type !== "guess")
+    if (!["submit", "guess", "gradeGuess", "finishPhrasePrep"].includes(b.type))
       throw new GameError("Доступны только игровые ходы", 403);
     engine.command(room, bot, b.type, b);
     queue.pump();

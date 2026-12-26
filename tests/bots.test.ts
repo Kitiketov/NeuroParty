@@ -111,18 +111,29 @@ it.each([0.05, 0.5])(
       expect(speaker.bot).toBe(true);
       s.setTime(1_003_000);
       s.engine.tick();
-      const t = s.engine.current(s.room)[0];
+      const t = s.engine
+        .current(s.room)
+        .find((turn) => turn.playerId === speaker.id)!;
       expect(t.playerId).toBe(speaker.id);
-      t.outputImageId = "image";
-      t.status = "success";
+      expect(t.status).toBe("pending");
+      for (const turn of m.turns) {
+        turn.status = "success";
+        turn.outputImageId = turn.id;
+      }
+      for (const p of s.room.players)
+        s.cmd("finishPhrasePrep", { matchId: m.id, roundId: m.roundId }, p);
+      // Hand over the bot author's seat to exercise the other bot's guess.
+      s.engine.botControlUntil.set(speaker.id, 1_020_000);
       s.engine.rng = () => chance;
       s.setTime(1_008_000);
       s.engine.tick();
-      expect(m.round).toBe(chance < 0.1 ? 2 : 1);
+      expect(m.round).toBe(1);
       expect(m.phraseRounds![0].botAttempted).toBe(true);
       s.engine.rng = () => 0;
       s.engine.tick();
-      expect(m.round).toBe(chance < 0.1 ? 2 : 1);
+      expect(m.phraseRounds![0].guesses ?? []).toHaveLength(
+        chance < 0.1 ? 1 : 0,
+      );
     } finally {
       s.close();
     }

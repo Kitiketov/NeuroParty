@@ -90,13 +90,20 @@ it("HTTP и 16 Socket.IO клиентов: сессии, изоляция ком
         .statusCode,
     ).toBe(409);
     const m = engine.get(r.code).match!;
+    const longPrompt = "🎨".repeat(600);
+    const tooLong = await post(0, "submit", {
+      matchId: m.id,
+      roundId: m.roundId,
+      prompt: longPrompt + "🎨",
+    });
+    expect(tooLong.statusCode).toBe(400);
     for (let i = 0; i < 8; i++)
       expect(
         (
           await post(i, "submit", {
             matchId: m.id,
             roundId: m.roundId,
-            prompt: `Секрет игрока ${i}`,
+            prompt: i === 0 ? longPrompt : `Секрет игрока ${i}`,
           })
         ).statusCode,
       ).toBe(200);

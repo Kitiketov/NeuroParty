@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { State } from "../../shared/types.js";
+import { imagePromptLimit, type State } from "../../shared/types.js";
 import { GenerationGalaxy } from "./generation-galaxy.js";
 import { GameIcon, IconButton, ProgressSegments, RobotArt } from "./game-ui.js";
 
@@ -174,12 +174,12 @@ function PromptEditor({
         readOnly={accepted || submitting}
         aria-describedby="round-prompt-count"
         onChange={(event) =>
-          onChange([...event.target.value].slice(0, 300).join(""))
+          onChange([...event.target.value].slice(0, imagePromptLimit).join(""))
         }
       />
       <div className="game-prompt-actions">
-        <span id="round-prompt-count" data-limit={length === 300}>
-          {length} / 300
+        <span id="round-prompt-count" data-limit={length === imagePromptLimit}>
+          {length} / {imagePromptLimit}
         </span>
         <IconButton
           className="game-send"

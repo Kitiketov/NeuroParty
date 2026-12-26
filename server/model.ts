@@ -1,4 +1,10 @@
-import type { ModifierId, Phase, Settings, Theme } from "../shared/types.js";
+import type {
+  ModifierId,
+  Phase,
+  PhraseGuess,
+  Settings,
+  Theme,
+} from "../shared/types.js";
 export type Player = {
   id: string;
   nickname: string;
@@ -37,9 +43,13 @@ export type Match = {
   id: string;
   demo?: boolean;
   order: string[];
+  phraseStage?: "prepare" | "guess";
   phraseRounds?: {
     phrase: string;
+    ready?: boolean;
     winner?: string;
+    skipped?: boolean;
+    guesses?: PhraseGuess[];
     botAttempted?: boolean;
     botReadyAt?: number;
   }[];

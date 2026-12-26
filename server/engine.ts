@@ -1,7 +1,12 @@
-import { standardPhrases, displayPhrase, matchesPhrase } from "./phrases.js";
+import {
+  standardPhrases,
+  displayPhrase,
+  matchesPhrase,
+  repeatsPhrase,
+} from "./phrases.js";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import type { State, Settings } from "../shared/types.js";
-import { timers } from "../shared/types.js";
+import { imagePromptLimit, phraseImageLimit, timers } from "../shared/types.js";
 import {
   assignment,
   chooseModifier,
@@ -218,6 +223,26 @@ export class Engine {
     );
     const speaker = m.order[m.round - 1],
       turns = this.current(r);
+    if (m.phraseStage === "prepare") {
+      for (const bot of bots) {
+        const turn = turns.findLast((t) => t.playerId === bot.id)!;
+        const round = m.phraseRounds[turn.round - 1];
+        if (this.phrasePrepDone(r, turn.round) || turn.status === "pending")
+          continue;
+        if (turn.status === "waiting" || turn.outputImageId)
+          this.command(r, bot, "submit", {
+            roundId: m.roundId,
+            matchId: m.id,
+            commandId: randomUUID(),
+            prompt:
+              displayPhrase(round.phrase) +
+              (turn.outputImageId
+                ? " крупным планом под дождём"
+                : " на фоне ночного неба"),
+          });
+      }
+      return;
+    }
     const explain = bots.find((p) => p.id === speaker);
     const args = {
       roundId: m.roundId,
@@ -225,6 +250,16 @@ export class Engine {
       commandId: randomUUID(),
       prompt: displayPhrase(round.phrase),
     };
+    if (m.phraseStage === "guess" && explain) {
+      const guess = round.guesses?.find((g) => !g.feedback);
+      if (guess)
+        this.command(r, explain, "gradeGuess", {
+          ...args,
+          guessId: guess.id,
+          feedback: matchesPhrase(round.phrase, guess.text) ? "exact" : "cold",
+        });
+      return;
+    }
     if (explain && !turns.length) {
       this.command(r, explain, "submit", args);
       return;
@@ -261,7 +296,11 @@ export class Engine {
     return !p.left && (this.connections.get(p.id) || 0) > 0;
   }
   current(r: Room) {
-    return r.match?.turns.filter((t) => t.round === r.match!.round) || [];
+    const m = r.match;
+    if (!m) return [];
+    return m.phraseStage === "prepare"
+      ? m.turns
+      : m.turns.filter((t) => t.round === m.round);
   }
   command(r: Room, p: Player, type: string, b: Record<string, unknown>) {
     if (r.pausedAt !== undefined && !["leave", "abort"].includes(type))
@@ -345,8 +384,11 @@ export class Engine {
           revealStep: 0,
           startedAt: this.now(),
         };
-        this.nextRound(r);
+        if (r.match.phraseRounds) this.preparePhrases(r);
+        else this.nextRound(r);
         break;
+      case "finishPhrasePrep":
+      case "gradeGuess":
       case "guess":
       case "submit": {
         phase("WRITING");
@@ -357,6 +399,12 @@ export class Engine {
           this.tick();
           throw new GameError("Время вышло", 409);
         }
+        if (m.phraseStage) {
+          this.playPhrase(r, p, type, b);
+          break;
+        }
+        if (type === "gradeGuess" || type === "finishPhrasePrep")
+          throw new GameError("Оценка догадки недоступна", 409);
         if (m.phraseRounds) {
           const speaker = m.order[m.round - 1];
           const text = typeof b.prompt === "string" ? b.prompt.trim() : "";
@@ -401,8 +449,8 @@ export class Engine {
         const t = this.current(r).find((t) => t.playerId === p.id)!;
         if (t.status !== "waiting") break;
         const prompt = typeof b.prompt === "string" ? b.prompt.trim() : "";
-        if (!prompt || [...prompt].length > 300)
-          throw new GameError("Введите от 1 до 300 символов");
+        if (!prompt || [...prompt].length > imagePromptLimit)
+          throw new GameError(`Введите от 1 до ${imagePromptLimit} символов`);
         this.submit(t, prompt);
         this.advance(r);
         break;
@@ -477,8 +525,141 @@ export class Engine {
     t.modifierOutcome = t.modifierId ? "pending" : "none";
     if (!t.modifierId) t.effectivePrompt = prompt;
   }
+  private preparePhrases(r: Room) {
+    const m = r.match!;
+    const pool = [...r.phrasePool!];
+    m.phraseStage = "prepare";
+    m.round = 1;
+    m.roundId = randomUUID();
+    m.deadlineAt = this.now() + m.settings.writeSeconds * 1000;
+    r.phase = "WRITING";
+    m.order.forEach((playerId, i) => {
+      const [phrase] = pool.splice(Math.floor(this.rng() * pool.length), 1);
+      m.phraseRounds!.push({ phrase, botReadyAt: this.now() + 3000 });
+      m.turns.push(this.phraseTurn(m.roundId, i + 1, playerId));
+    });
+  }
+  private phraseTurn(roundId: string, round: number, playerId: string): Turn {
+    return {
+      id: randomUUID(),
+      roundId,
+      round,
+      chain: round - 1,
+      playerId,
+      stage: "done",
+      status: "waiting",
+      attempts: 0,
+      auto: false,
+      modifierOutcome: "none",
+    };
+  }
+  private phrasePrepDone(r: Room, round: number) {
+    return (
+      !!r.match!.phraseRounds![round - 1].ready ||
+      r.match!.turns.filter((t) => t.round === round && t.outputImageId)
+        .length >= phraseImageLimit
+    );
+  }
+  private playPhrase(
+    r: Room,
+    p: Player,
+    type: string,
+    b: Record<string, unknown>,
+  ) {
+    const m = r.match!;
+    const text = typeof b.prompt === "string" ? b.prompt.trim() : "";
+    if (m.phraseStage === "prepare") {
+      const last = m.turns.findLast((t) => t.playerId === p.id)!;
+      const round = m.phraseRounds![last.round - 1];
+      if (type === "finishPhrasePrep") {
+        if (last.status === "pending")
+          throw new GameError("Дождитесь картинки", 409);
+        if (!m.turns.some((t) => t.playerId === p.id && t.outputImageId))
+          throw new GameError("Сначала создайте картинку", 409);
+        round.ready = true;
+        this.advance(r);
+        return;
+      }
+      if (type !== "submit")
+        throw new GameError(
+          "Угадывание начнётся после подготовки картинок",
+          409,
+        );
+      if (!text || text.length > 300)
+        throw new GameError("Введите от 1 до 300 символов");
+      if (this.phrasePrepDone(r, last.round))
+        throw new GameError("Подготовка ваших картинок завершена", 409);
+      if (last.status === "pending")
+        throw new GameError("Промпт уже отправлен", 409);
+      if (repeatsPhrase(round.phrase, text))
+        throw new GameError(
+          "Добавьте детали сцены: где всё происходит, что делают герои или что есть вокруг.",
+        );
+      const turn = last.outputImageId
+        ? this.phraseTurn(m.roundId, last.round, p.id)
+        : last;
+      turn.attempts = 0;
+      turn.nextAttemptAt = undefined;
+      turn.reason = undefined;
+      this.submit(turn, text);
+      if (turn !== last) m.turns.push(turn);
+      return;
+    }
+    if (type === "submit" || type === "finishPhrasePrep")
+      throw new GameError("Подготовка картинок завершилась", 409);
+    const round = m.phraseRounds![m.round - 1];
+    const speaker = m.order[m.round - 1];
+    if (type === "gradeGuess") {
+      if (speaker !== p.id)
+        throw new GameError("Оценку даёт автор картинки", 403);
+      const { feedback } = b;
+      if (feedback !== "hot" && feedback !== "cold" && feedback !== "exact")
+        throw new GameError("Выберите оценку");
+      const guess = round.guesses?.find(
+        (g) => g.id === b.guessId && !g.feedback,
+      );
+      if (!guess) throw new GameError("Догадка уже недоступна", 409);
+      guess.feedback = feedback;
+      if (feedback === "exact") {
+        round.winner = guess.playerId;
+        this.endPhraseRound(r);
+      }
+      return;
+    }
+    if (speaker === p.id) throw new GameError("Сейчас вы объясняете", 403);
+    if (!text || text.length > 300)
+      throw new GameError("Введите от 1 до 300 символов");
+    const guesses = (round.guesses ??= []);
+    if (guesses.some((g) => g.playerId === p.id && !g.feedback))
+      throw new GameError("Дождитесь оценки предыдущей догадки", 409);
+    guesses.push({ id: randomUUID(), playerId: p.id, text });
+  }
+  private nextPhraseGuess(r: Room, firstRound: number) {
+    const m = r.match!;
+    m.phraseStage = "guess";
+    m.generationDeadlineAt = undefined;
+    m.manualWindow = undefined;
+    for (let n = firstRound; n <= m.order.length; n++) {
+      const round = m.phraseRounds![n - 1];
+      if (m.turns.some((t) => t.round === n && t.outputImageId)) {
+        m.round = n;
+        m.roundId = randomUUID();
+        m.deadlineAt = this.now() + m.settings.writeSeconds * 1000;
+        round.botReadyAt = this.now() + 3000;
+        r.phase = "WRITING";
+        return;
+      }
+      round.skipped = true;
+    }
+    m.round = m.order.length;
+    r.phase = "FINISHED";
+  }
   endPhraseRound(r: Room) {
     const m = r.match!;
+    if (m.phraseStage === "guess") {
+      this.nextPhraseGuess(r, m.round + 1);
+      return;
+    }
     for (const t of this.current(r))
       if (!terminal(t)) this.fallback(t, "round_ended");
     if (m.round === m.order.length) r.phase = "FINISHED";
@@ -555,13 +736,23 @@ export class Engine {
   advance(r: Room) {
     if (
       r.pausedAt !== undefined ||
-      r.match?.phraseRounds ||
+      (r.match?.phraseRounds && r.match.phraseStage !== "prepare") ||
       !["WRITING", "GENERATING"].includes(r.phase)
     )
       return;
     const m = r.match!,
       turns = this.current(r);
-    if (r.phase === "WRITING" && turns.every((t) => t.status !== "waiting")) {
+    if (
+      r.phase === "WRITING" &&
+      (m.phraseStage === "prepare"
+        ? this.now() >= m.deadlineAt ||
+          m.order.every((_, i) => this.phrasePrepDone(r, i + 1))
+        : turns.every((t) => t.status !== "waiting"))
+    ) {
+      if (m.phraseStage === "prepare") {
+        for (const t of turns)
+          if (t.status === "waiting") this.fallback(t, "timeout");
+      }
       r.phase = "GENERATING";
       m.generationDeadlineAt = this.now() + this.config.generationMs;
     }
@@ -577,7 +768,9 @@ export class Engine {
       );
     }
     if (r.phase === "GENERATING" && turns.every(terminal)) {
-      if (m.round === m.order.length) {
+      if (m.phraseStage === "prepare") {
+        this.nextPhraseGuess(r, 1);
+      } else if (m.round === m.order.length) {
         r.phase = "REVEAL";
         m.revealChain = 0;
         m.revealStep = 0;
@@ -627,8 +820,10 @@ export class Engine {
         r.match?.phraseRounds &&
         now >= r.match.deadlineAt
       ) {
-        this.endPhraseRound(r);
-        changed = true;
+        if (r.match.phraseStage !== "prepare") {
+          this.endPhraseRound(r);
+          changed = true;
+        }
       } else if (r.phase === "WRITING" && this.now() >= r.match!.deadlineAt) {
         for (const t of this.current(r).filter((t) => t.status === "waiting")) {
           if (t.round === 1 && !r.match?.phrases)
@@ -715,7 +910,30 @@ export class Engine {
           m.turns
             .filter((t) => t.round === n && t.outputImageId)
             .map((t) => t.outputImageId!);
+        if (m.phraseStage === "prepare") {
+          const own = turns.findLast((t) => t.playerId === p.id)!;
+          v.deadlineAt =
+            r.phase === "GENERATING" ? m.generationDeadlineAt : m.deadlineAt;
+          v.phraseGame = {
+            stage: "prepare",
+            speaker: p.id,
+            phrase: displayPhrase(m.phraseRounds[own.round - 1].phrase),
+            images: images(own.round),
+            pending: own.status === "pending",
+            preparation: {
+              ready: m.order.filter((_, i) => this.phrasePrepDone(r, i + 1))
+                .length,
+              total: m.order.length,
+              failed: terminal(own) && !own.outputImageId,
+              done: this.phrasePrepDone(r, own.round),
+            },
+            history: [],
+          };
+          return v;
+        }
+        const round = m.phraseRounds[m.round - 1];
         v.phraseGame = {
+          stage: m.phraseStage,
           speaker,
           phrase:
             speaker === p.id
@@ -723,13 +941,18 @@ export class Engine {
               : undefined,
           images: images(m.round),
           pending: turns.some((t) => t.status === "pending"),
+          guesses: round.guesses?.filter(
+            (g) => speaker === p.id || g.playerId === p.id,
+          ),
           history: m.phraseRounds
             .slice(0, r.phase === "FINISHED" ? m.round : m.round - 1)
             .map((round, i) => ({
               speaker: m.order[i],
               phrase: displayPhrase(round.phrase),
               winner: round.winner,
+              skipped: round.skipped,
               images: images(i + 1),
+              guesses: round.guesses,
             })),
         };
         return v;

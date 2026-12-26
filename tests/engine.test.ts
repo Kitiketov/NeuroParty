@@ -309,8 +309,8 @@ describe("Игровой движок", () => {
   });
 });
 
-it("Игроки по очереди объясняют разные фразы из актуальной базы", () => {
-  const s = setup(8, () => 0.99999);
+it("Фразы и картинки скрыты до угадывания, догадки оценивает автор", () => {
+  const s = setup(3, () => 0.99999);
   try {
     s.engine.connected(s.room, s.player, 1);
     s.cmd("settings", {
@@ -319,38 +319,118 @@ it("Игроки по очереди объясняют разные фразы 
       modifierMode: "individual",
     });
     s.cmd("start");
-    const seen = new Set<string>(),
-      speakers = new Set<string>();
-    for (let i = 0; i < 8; i++) {
-      const m = s.room.match!,
-        speaker = s.room.players.find((p) => p.id === m.order[i])!,
-        other = s.room.players.find((p) => p !== speaker)!;
-      const phrase = s.engine.view(s.room, speaker).phraseGame!.phrase!;
-      expect(seen.has(phrase)).toBe(false);
-      seen.add(phrase);
-      speakers.add(speaker.id);
-      expect(s.engine.view(s.room, other).phraseGame!.phrase).toBeUndefined();
-      if (i === 1) expect(phrase).toBe("Новинка");
-      const b = {
-        roundId: m.roundId,
-        matchId: m.id,
-        prompt: phrase.toUpperCase(),
-      };
-      expect(() => s.cmd("submit", b, other)).toThrow();
-      expect(() => s.cmd("guess", b, speaker)).toThrow();
-      if (i === 0) s.room.phrasePool!.push("Новинка");
-      if (i === 2) {
-        s.setTime(m.deadlineAt);
-        s.engine.tick();
-      } else s.cmd("guess", b, other);
-    }
-    expect(speakers.size).toBe(8);
+    const m = s.room.match!;
+    const [author, guesser, other] = m.order.map((id) =>
+      s.room.players.find((p) => p.id === id)!,
+    );
+    const view = (p: typeof author) => s.engine.view(s.room, p).phraseGame!;
+    const args = () => ({ roundId: m.roundId, matchId: m.id });
+    expect(new Set(s.room.players.map((p) => view(p).phrase)).size).toBe(3);
+    expect(() =>
+      s.cmd("guess", { ...args(), prompt: "Догадка" }, guesser),
+    ).toThrow("после подготовки");
+    s.cmd("submit", { ...args(), prompt: "Описание" }, author);
+    s.cmd("submit", { ...args(), prompt: "Описание" }, guesser);
+    const [first, second] = m.turns;
+    first.status = "success";
+    first.outputImageId = "first-image";
+    expect(s.engine.canSeeImage(s.room, guesser, first.outputImageId)).toBe(
+      false,
+    );
+    s.setTime(m.deadlineAt);
+    s.engine.tick();
+    expect(s.room.phase).toBe("GENERATING");
+    second.status = "success";
+    second.outputImageId = "second-image";
+    const prepArgs = args();
+    s.engine.advance(s.room);
+    expect(view(guesser)).toMatchObject({
+      stage: "guess",
+      images: ["first-image"],
+    });
+    expect(view(guesser).phrase).toBeUndefined();
+    expect(s.engine.canSeeImage(s.room, guesser, second.outputImageId)).toBe(
+      false,
+    );
+    expect(m.deadlineAt).toBe(1_060_000);
+    expect(() =>
+      s.cmd("guess", { ...prepArgs, prompt: "Догадка" }, guesser),
+    ).toThrow("раунд уже закончился");
+    s.cmd("guess", { ...args(), prompt: view(author).phrase }, guesser);
+    const pending = view(author).guesses![0];
+    expect(m.round).toBe(1);
+    expect(view(other).guesses).toEqual([]);
+    expect(() =>
+      s.cmd("guess", { ...args(), prompt: "Дубликат" }, guesser),
+    ).toThrow("Дождитесь оценки");
+    expect(() =>
+      s.cmd(
+        "gradeGuess",
+        { ...args(), guessId: pending.id, feedback: "exact" },
+        guesser,
+      ),
+    ).toThrow("автор картинки");
+    s.cmd(
+      "gradeGuess",
+      { ...args(), guessId: pending.id, feedback: "hot" },
+      author,
+    );
+    expect(view(guesser).guesses?.[0].feedback).toBe("hot");
+    s.cmd("guess", { ...args(), prompt: "Новый вариант" }, guesser);
+    expect(view(guesser).guesses?.map((guess) => guess.feedback)).toEqual([
+      "hot",
+      undefined,
+    ]);
+    expect(view(other).history).toHaveLength(0);
+    s.cmd(
+      "gradeGuess",
+      {
+        ...args(),
+        guessId: view(author).guesses!.at(-1)!.id,
+        feedback: "exact",
+      },
+      author,
+    );
+    expect(m.round).toBe(2);
+    expect(view(guesser).history[0].winner).toBe(guesser.id);
+    expect(view(other).history[0].guesses).toMatchObject([
+      { text: pending.text, feedback: "hot" },
+      { text: "Новый вариант", feedback: "exact" },
+    ]);
+    s.cmd("guess", { ...args(), prompt: "Последняя попытка" }, other);
+    s.setTime(m.deadlineAt);
+    s.engine.tick();
     expect(s.room.phase).toBe("FINISHED");
+    expect(view(other).history[1].guesses?.[0]).toMatchObject({
+      text: "Последняя попытка",
+    });
+    expect(view(other).history[1].guesses?.[0].feedback).toBeUndefined();
+    expect(view(guesser).history[2].skipped).toBe(true);
   } finally {
     s.close();
   }
 });
-import { matchesPhrase, parsePhrase } from "../server/phrases.js";
+import {
+  matchesPhrase,
+  parsePhrase,
+  repeatsPhrase,
+} from "../server/phrases.js";
+it("Распознаёт копии фразы и разрешает описания с деталями", () => {
+  const phrase = "Бочка с | литэнерджи / Lit Energy / лит энерджи |";
+  for (const prompt of [
+    "Бочка с литэнерджи",
+    "Б 0 ч к a, c л-и-т-э-н-е-р-д-ж-и!",
+    "Бочка с Ｌｉｔ Energy",
+    "Нарисуй картинку: Бочка с лит энерджи, пожалуйста",
+    "Бочка с литэнержи",
+  ])
+    expect(repeatsPhrase(phrase, prompt)).toBe(true);
+  expect(repeatsPhrase(phrase, "Бочка с литэнерджи под дождём")).toBe(false);
+  expect(
+    repeatsPhrase(phrase, "Ярко-красная ёмкость рядом с автоматом напитков"),
+  ).toBe(false);
+  expect(repeatsPhrase("Кот на стуле", "Нарисуй кота на стуле")).toBe(true);
+});
 it("Проверяет только явно перечисленные варианты", () => {
   const phrase = "Бочка с | литэнерджи / Lit Energy / лит энерджи |";
   for (const answer of [
