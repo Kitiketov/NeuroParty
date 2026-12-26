@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import type { State } from "../../shared/types.js";
 import { AvatarEditor } from "./avatar-editor.js";
+import { InviteQrDialog } from "./game-dialogs.js";
 import {
   GameButton,
   GameIcon,
@@ -11,6 +12,40 @@ import { RoomIcon } from "./room-icon.js";
 
 type Player = State["players"][number];
 type ShareKind = "code" | "link";
+
+function LobbyInvite({
+  url,
+  copied,
+  onCopy,
+}: {
+  url: string;
+  copied: boolean;
+  onCopy: () => void;
+}) {
+  const [qrOpen, setQrOpen] = useState(false);
+  return (
+    <div className="game-room-invite">
+      <GameButton icon="link" onClick={onCopy}>
+        {copied ? "Скопировано" : "Пригласить"}
+      </GameButton>
+      <GameButton
+        aria-label="Показать QR-код для входа"
+        aria-haspopup="dialog"
+        onClick={() => setQrOpen(true)}
+      >
+        QR-код
+      </GameButton>
+      {qrOpen && (
+        <InviteQrDialog
+          url={url}
+          copied={copied}
+          onCopy={onCopy}
+          onClose={() => setQrOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
 
 function PlayerRow({ player, room }: { player: Player; room: State }) {
   const self = player.id === room.selfId;
@@ -68,6 +103,7 @@ function PlayerRow({ player, room }: { player: Player; room: State }) {
 
 export function PlayersPanel({
   room,
+  inviteUrl,
   copied,
   onShare,
   onSaveAvatar,
@@ -75,6 +111,7 @@ export function PlayersPanel({
   addBotDisabled,
 }: {
   room: State;
+  inviteUrl: string;
   copied?: ShareKind;
   onShare: (kind: ShareKind) => void;
   onSaveAvatar: (image: string | null) => Promise<void>;
@@ -134,9 +171,12 @@ export function PlayersPanel({
           </button>
           {lobby && (
             <>
-              <GameButton icon="link" onClick={() => onShare("link")}>
-                {copied === "link" ? "Приглашение скопировано" : "Пригласить"}
-              </GameButton>
+              <LobbyInvite
+                key={room.code}
+                url={inviteUrl}
+                copied={copied === "link"}
+                onCopy={() => onShare("link")}
+              />
               <details className="game-room-avatar">
                 <summary>Изменить свой аватар</summary>
                 <AvatarEditor onSave={onSaveAvatar} />

@@ -406,6 +406,17 @@
   filter: brightness(0) saturate(100%) invert(86%) sepia(35%) saturate(492%)
     hue-rotate(66deg);
 }
+.game-room-invite {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.game-room-invite .game-button {
+  padding-inline: 12px;
+}
+.game-room-invite .game-button:first-child {
+  flex: 1 0 auto;
+}
 .game-room-avatar summary {
   list-style: none;
   min-height: 44px;

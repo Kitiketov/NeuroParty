@@ -53,6 +53,12 @@
   padding-inline-start: 1.65rem;
   line-height: 1.55;
 }
+.game-invite-qr {
+  display: block;
+  justify-self: center;
+  inline-size: min(100%, 280px);
+  block-size: auto;
+}
 .game-dialog-body li::marker {
   color: var(--game-accent);
   font-weight: 900;

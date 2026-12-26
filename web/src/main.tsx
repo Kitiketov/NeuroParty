@@ -293,10 +293,13 @@ function App() {
       setPendingRound((pending) => (pending === roundId ? undefined : pending));
     }
   };
+  const inviteUrl = state
+    ? new URL(`/?${new URLSearchParams({ room: state.code })}`, location.origin)
+        .href
+    : "";
   const share = async (kind: "code" | "link") => {
     if (!state) return;
-    const value =
-      kind === "code" ? state.code : `${location.origin}/?room=${state.code}`;
+    const value = kind === "code" ? state.code : inviteUrl;
     if (await copyText(value)) {
       clearTimeout(copyTimer.current);
       setCopied(kind);
@@ -500,6 +503,7 @@ function App() {
                 )}
                 <PlayersPanel
                   room={state}
+                  inviteUrl={inviteUrl}
                   copied={copied}
                   onShare={(kind) => void share(kind)}
                   onSaveAvatar={saveRoomAvatar}

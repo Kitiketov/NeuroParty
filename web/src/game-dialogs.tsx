@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, type ReactNode } from "react";
 import { GameButton } from "./game-ui.js";
+import { inviteQr } from "./invite-qr.js";
 
 function GameDialog({
   title,
@@ -53,7 +54,7 @@ function GameDialog({
             <button
               className="game-icon-button"
               type="button"
-              aria-label="Закрыть правила"
+              aria-label="Закрыть"
               onClick={onClose}
             >
               ×
@@ -65,6 +66,76 @@ function GameDialog({
         {footer && <div className="game-dialog-footer">{footer}</div>}
       </div>
     </dialog>
+  );
+}
+
+export function InviteQrDialog({
+  url,
+  copied,
+  onCopy,
+  onClose,
+}: {
+  url: string;
+  copied: boolean;
+  onCopy: () => void;
+  onClose: () => void;
+}) {
+  const qr = useMemo(() => {
+    const matrix = inviteQr(url);
+    if (!matrix) return undefined;
+    const segments: string[] = [];
+    const margin = 4;
+    matrix.forEach((row, y) => {
+      row.forEach((dark, x) => {
+        if (dark) segments.push(`M${x + margin} ${y + margin}h1v1h-1z`);
+      });
+    });
+    return { path: segments.join(""), size: matrix.length + 2 * margin };
+  }, [url]);
+  const local = /^(localhost\.?|127\..*|\[::1\])$/.test(new URL(url).hostname);
+
+  return (
+    <GameDialog
+      title="QR-код для входа"
+      onClose={onClose}
+      dismissOnBackdrop
+      actions={
+        <>
+          <GameButton onClick={onCopy} icon="link">
+            <span aria-live="polite">
+              {copied ? "Ссылка скопирована" : "Скопировать ссылку"}
+            </span>
+          </GameButton>
+          <GameButton tone="primary" onClick={onClose}>
+            Готово
+          </GameButton>
+        </>
+      }
+    >
+      {qr ? (
+        <>
+          <p>Наведи камеру телефона на QR-код, чтобы открыть вход в комнату.</p>
+          <svg
+            className="game-invite-qr"
+            viewBox={`0 0 ${qr.size} ${qr.size}`}
+            role="img"
+            aria-label="QR-код со ссылкой-приглашением"
+            shapeRendering="crispEdges"
+          >
+            <rect width={qr.size} height={qr.size} fill="#fff" />
+            <path d={qr.path} fill="#000" />
+          </svg>
+          {local && (
+            <p>
+              Открой игру по адресу, доступному с телефона, и покажи QR-код
+              снова.
+            </p>
+          )}
+        </>
+      ) : (
+        <p>Ссылка слишком длинная для QR-кода. Её можно скопировать.</p>
+      )}
+    </GameDialog>
   );
 }
 
